@@ -43,7 +43,7 @@ def generate_studio_script():
     4. SCENES: Provide 15 scenes. Each scene needs 'visual_query' and 'text'.
     Return JSON only: {{"title": "", "description": "", "scenes": [{{"text": "", "visual_query": ""}}]}}
     """
-    resp = client_gemini.models.generate_content(model="gemini-1.5-flash", contents=prompt)
+    resp = client_gemini.models.generate_content(model="gemini-2.5-flash", contents=prompt)
     data = json.loads(resp.text.replace("```json", "").replace("```", "").strip())
     data['title'] = data['title'].upper() + " #Shorts #4K"
     return data
@@ -132,3 +132,4 @@ def create_studio_short():
 
 if __name__ == "__main__":
     create_studio_short()
+
