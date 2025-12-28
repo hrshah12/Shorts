@@ -1,10 +1,11 @@
 import os, requests, random, json
-from elevenlabs.client import ElevenLabs
-from moviepy.editor import VideoFileClip, AudioFileClip, TextClip, CompositeVideoClip, concatenate_videoclips
-from google import genai
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'):
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
+
+from elevenlabs.client import ElevenLabs
+from moviepy.editor import VideoFileClip, AudioFileClip, TextClip, CompositeVideoClip, concatenate_videoclips
+from google import genai
 
 # Setup
 GEMINI_KEY = os.getenv("GEMINI_KEY")
@@ -95,5 +96,6 @@ def create_pro_short():
 
 if __name__ == "__main__":
     create_pro_short()
+
 
 
