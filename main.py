@@ -44,20 +44,24 @@ def generate_viral_script():
     return json.loads(response.text.replace("```json", "").replace("```", "").strip())
 
 def zoom_in_effect(clip, zoom_ratio=0.04):
-    """Smooth Ken Burns zoom-in effect."""
+    """Smooth Ken Burns zoom-in effect compatible with MoviePy v1.0.3."""
     def effect(get_frame, t):
         img = PIL.Image.fromarray(get_frame(t))
         base_size = img.size
+        # Calculate new size based on time 't'
         new_size = [
             math.ceil(img.size[0] * (1 + (zoom_ratio * t))),
             math.ceil(img.size[1] * (1 + (zoom_ratio * t)))
         ]
+        # Resize and center-crop to maintain original aspect ratio
         img = img.resize(new_size, PIL.Image.LANCZOS)
         x = (new_size[0] - base_size[0]) / 2
         y = (new_size[1] - base_size[1]) / 2
-        img = img.crop([x, y, new_size[0] - x, new_size[1] - y]).resize(base_size, PIL.Image.LANCZOS)
-        return numpy.array(img)
-    return clip.transform(effect)
+        img = img.crop([x, y, new_size[0] - x, new_size[1] - y])
+        return numpy.array(img.resize(base_size, PIL.Image.LANCZOS))
+        
+    # We use .fl() instead of .transform()
+    return clip.fl(effect)
 
 def create_viral_short():
     data = generate_viral_script()
@@ -104,3 +108,4 @@ def create_viral_short():
 
 if __name__ == "__main__":
     create_viral_short()
+
