@@ -20,10 +20,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
-          python-version: '3.9'
+          python-version: '3.10'
 
       - name: Install Python Libraries
-        run: pip install google-generativeai elevenlabs moviepy==1.0.3 requests google-api-python-client google-auth-oauthlib
+        run: pip install google-genai elevenlabs moviepy==1.0.3 requests google-api-python-client google-auth-oauthlib
 
       - name: Decode YouTube Token
         run: echo "${{ secrets.YT_TOKEN_BASE64 }}" | base64 --decode > token.pickle
