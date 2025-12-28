@@ -1,0 +1,38 @@
+name: Daily Science Short
+on:
+  schedule:
+    - cron: '0 2 * * *' # This runs it automatically every day at 2 AM
+  workflow_dispatch: # This adds the "Manual Start" button so we can test it now
+
+jobs:
+  generate-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg imagemagick
+          sudo sed -i 's/domain="path" rights="none" pattern="@\*"/domain="path" rights="read|write" pattern="@*"/g' /etc/ImageMagick-6/policy.xml
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.9'
+
+      - name: Install Python Libraries
+        run: pip install google-generativeai elevenlabs moviepy==1.0.3 requests google-api-python-client google-auth-oauthlib
+
+      - name: Decode YouTube Token
+        run: echo "${{ secrets.YT_TOKEN_BASE64 }}" | base64 --decode > token.pickle
+
+      - name: Run Short Factory
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          ELEVEN_KEY: ${{ secrets.ELEVEN_KEY }}
+          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+        run: |
+          python main.py
+          python upload_to_yt.py
