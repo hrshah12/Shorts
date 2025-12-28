@@ -1,38 +1,31 @@
-name: Scheduled Shorts Production
+name: Daily Viral Shorts
 
 on:
   schedule:
-    # 6:30 AM UTC is 12:00 PM IST
-    - cron: '30 6 * * *'
-    # 6:30 PM UTC is 12:00 AM IST
-    - cron: '30 18 * * *'
-  workflow_dispatch: # Allows you to run it manually for testing
+    - cron: '30 6 * * *'  # 12:00 PM IST (with a 30m buffer for GitHub delays)
+    - cron: '30 18 * * *' # 12:00 AM IST (with a 30m buffer)
+  workflow_dispatch:      # Allows you to click "Run" manually for testing
 
 jobs:
-  build-and-upload:
+  generate-short:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-
-      - name: Install Dependencies
+      - name: Install Tools
         run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
           pip install google-genai elevenlabs moviepy pillow numpy
-          sudo apt-get install ffmpeg # Required for MoviePy
-
-      - name: Run Script
+      - name: Create Video
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           ELEVEN_KEY: ${{ secrets.ELEVEN_KEY }}
         run: python main.py
-
-      - name: Upload Video Artifact
+      - name: Save Video
         uses: actions/upload-artifact@v4
         with:
-          name: final-short-${{ github.run_id }}
+          name: ViralShort-${{ github.run_id }}
           path: final_short.mp4
