@@ -29,10 +29,11 @@ jobs:
         run: echo "${{ secrets.YT_TOKEN_BASE64 }}" | base64 --decode > token.pickle
 
       - name: Run Short Factory
+        run: python main.py
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           ELEVEN_KEY: ${{ secrets.ELEVEN_KEY }}
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
-        run: |
-          python main.py
-          python upload_to_yt.py
+
+      - name: Upload to YouTube
+        run: python upload_to_yt.py
