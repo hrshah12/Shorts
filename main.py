@@ -29,7 +29,7 @@ def generate_pro_content():
     'description': A 2-sentence SEO description with hashtags.
     'scenes': A list of 6 scenes, each with 'text' (narration) and 'visual_query' (2-word Pexels search).
     """
-    response = client_gemini.models.generate_content(model="gemini-1.5-flash", contents=prompt)
+    response = client_gemini.models.generate_content(model="gemini-2.5-flash", contents=prompt)
     clean_json = response.text.replace("```json", "").replace("```", "").strip()
     return json.loads(clean_json)
 
@@ -92,3 +92,4 @@ def create_pro_short():
 
 if __name__ == "__main__":
     create_pro_short()
+
