@@ -92,7 +92,8 @@ def create_studio_short():
     else:
         final_v = final_v.set_audio(voice)
     
-    final_v.write_videofile("studio_final.mp4", fps=24, codec="libx264")
+    final_v.write_videofile("final_short.mp4", fps=24, codec="libx264")
 
 if __name__ == "__main__":
     create_studio_short()
+
