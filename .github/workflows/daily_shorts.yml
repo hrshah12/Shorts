@@ -17,8 +17,10 @@ jobs:
           python-version: '3.10'
       - name: Install Tools
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install google-genai elevenlabs moviepy pillow numpy
+          sudo apt-get update && sudo apt-get install -y ffmpeg imagemagick
+          # Fix for ImageMagick security policy that blocks TextClip
+          sudo sed -i 's/none/read,write/g' /etc/ImageMagick-6/policy.xml
+          pip install google-genai elevenlabs moviepy==1.0.3 pillow numpy google-api-python-client
       - name: Create Video
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
