@@ -1,7 +1,12 @@
 import os, requests, random, json, math, numpy, io
 import PIL.Image
-# Modern MoviePy 2.0+ Imports
-from moviepy import ColorClip, ImageClip, VideoFileClip, AudioFileClip, CompositeVideoClip, concatenate_videoclips, CompositeAudioClip
+# Correct MoviePy 2.0+ Import Paths
+from moviepy.video.VideoClip import ColorClip, ImageClip
+from moviepy.video.io.VideoFileClip import VideoFileClip
+from moviepy.audio.io.AudioFileClip import AudioFileClip
+from moviepy.video.compositing.CompositeVideoClip import CompositeVideoClip
+from moviepy.video.compositing.concatenate import concatenate_videoclips
+from moviepy.audio.AudioClip import CompositeAudioClip
 import moviepy.video.fx as vfx
 
 from google import genai
@@ -16,18 +21,13 @@ ELEVEN_KEY = os.getenv("ELEVEN_KEY")
 client_gemini = genai.Client(api_key=GEMINI_KEY)
 client_eleven = ElevenLabs(api_key=ELEVEN_KEY)
 
-# Ensure Pillow compatibility for MoviePy transformations
+# Fix for Pillow/MoviePy resizing
 if not hasattr(PIL.Image, 'LANCZOS'):
     PIL.Image.LANCZOS = PIL.Image.Resampling.LANCZOS
 
-# --- 1. SCRIPT ENGINE (MrBeast Retention Logic) ---
+# --- 1. SCRIPT ENGINE ---
 def generate_studio_script():
-    niches = [
-        "the secret engineering of deep-sea cables",
-        "the terrifying reality of the vacuum catastrophe",
-        "the $100 trillion resource hidden in space",
-        "why scientists are afraid of the deep ocean"
-    ]
+    niches = ["quantum biology secrets", "the scale of the observable universe", "hidden ocean civilizations"]
     topic = random.choice(niches)
     
     prompt = f"""
@@ -35,10 +35,10 @@ def generate_studio_script():
     1. HOOK: First 3 seconds must be a shocking, high-stakes claim.
     2. LOOP: The final word must lead back to the first word.
     3. TITLE: Viral clickbait title in ALL CAPS.
-    4. SCENES: Provide 15 scenes. Each scene needs 'visual_query' and 'text'.
+    4. SCENES: 15 scenes with 'visual_query' and 'text'.
     Return JSON only: {{"title": "", "description": "", "scenes": [{{"text": "", "visual_query": ""}}]}}
     """
-    resp = client_gemini.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    resp = client_gemini.models.generate_content(model="gemini-1.5-flash", contents=prompt)
     data = json.loads(resp.text.replace("```json", "").replace("```", "").strip())
     data['title'] = f"{data['title'].upper()} #Shorts #4K"
     return data
@@ -47,22 +47,19 @@ def generate_studio_script():
 def apply_ken_burns(clip, duration):
     def effect(get_frame, t):
         img = PIL.Image.fromarray(get_frame(t))
-        # Smooth 12% zoom-in
-        zoom = 1 + (0.12 * (t / duration))
+        zoom = 1 + (0.12 * (t / duration)) 
         new_size = [math.ceil(img.size[0] * zoom), math.ceil(img.size[1] * zoom)]
         img = img.resize(new_size, PIL.Image.LANCZOS)
-        # Center crop to 1080x1920
         x, y = (new_size[0] - 1080) / 2, (new_size[1] - 1920) / 2
-        img = img.crop([x, y, x + 1080, y + 1920])
-        return numpy.array(img)
+        return numpy.array(img.crop([x, y, x + 1080, y + 1920]))
     return clip.transform(effect)
 
 # --- 3. GEMINI IMAGE GENERATION (9:16) ---
 def generate_visual_with_gemini(prompt_text, index):
-    print(f"🎬 Creating AI Visual {index}: {prompt_text[:30]}...")
+    print(f"🎬 Creating AI Visual {index}...")
     try:
         response = client_gemini.models.generate_content(
-            model="gemini-2.5-flash-image", # Vertical-optimized production model
+            model="gemini-2.5-flash-image",
             contents=[f"Cinematic 4K documentary photography, 9:16 aspect ratio: {prompt_text}"],
             config=types.GenerateContentConfig(
                 response_modalities=["IMAGE"],
@@ -74,15 +71,14 @@ def generate_visual_with_gemini(prompt_text, index):
                 path = f"ai_scene_{index}.png"
                 PIL.Image.open(io.BytesIO(part.inline_data.data)).save(path)
                 return path
-    except Exception as e:
-        print(f"⚠️ Image Gen Error: {e}")
+    except Exception as e: print(f"⚠️ Image Gen Error: {e}")
     return None
 
 # --- 4. THE PRODUCTION PIPELINE ---
 def create_studio_short():
     data = generate_studio_script()
     
-    # Generate Voiceover
+    # Audio Generation
     full_text = " ".join([s['text'] for s in data['scenes']])
     audio_gen = client_eleven.text_to_speech.convert(
         text=full_text, voice_id="cgSgspJ2msm6clMCkdW9", model_id="eleven_turbo_v2_5"
@@ -92,14 +88,12 @@ def create_studio_short():
     
     voice = AudioFileClip("voice.mp3")
     
-    # Audio Ducking (Modern MoviePy 2.0 Syntax)
+    # Audio Ducking (Music at 7%)
     if os.path.exists("background.mp3"):
-        bg = AudioFileClip("background.mp3").with_volume_scaled(0.08).with_duration(voice.duration)
+        bg = AudioFileClip("background.mp3").with_volume_scaled(0.07).with_duration(voice.duration)
         final_audio = CompositeAudioClip([voice, bg])
-    else:
-        final_audio = voice
+    else: final_audio = voice
 
-    # Scene timing with overlap padding for transitions
     clip_dur = (voice.duration / len(data['scenes'])) + 0.4
     final_clips = []
 
@@ -110,17 +104,17 @@ def create_studio_short():
         else:
             clip = ColorClip(size=(1080, 1920), color=(0,0,0)).with_duration(clip_dur)
 
-        # Apply Smoothness & Motion (Modern Effects syntax)
+        # Transition Effects
         clip = clip.with_effects([vfx.FadeIn(0.4)])
         clip = apply_ken_burns(clip, clip_dur)
         final_clips.append(clip)
 
-    # Stabilized Concatenation (Padding handles the overlap)
+    # Seamless Concatenation
     final_v = concatenate_videoclips(final_clips, method="compose", padding=-0.4)
     final_v = final_v.with_audio(final_audio).with_duration(voice.duration)
     
     final_v.write_videofile("studio_final.mp4", fps=24, codec="libx264", audio_codec="aac")
-    print(f"✅ FINAL RENDER COMPLETE: {data['title']}")
+    print(f"✅ RENDER COMPLETE: {data['title']}")
 
 if __name__ == "__main__":
     create_studio_short()
