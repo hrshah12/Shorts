@@ -32,7 +32,7 @@ def generate_studio_script():
     4. VISUALS: 15 scenes. For each, provide a 'visual_query' (hyper-specific) and 'text' (narration).
     Return JSON only. Format: {{"title": "", "description": "", "scenes": [{{"text": "", "visual_query": ""}}]}}
     """
-    resp = client.models.generate_content(model="gemini-1.5-flash", contents=prompt)
+    resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
     data = json.loads(resp.text.replace("```json", "").replace("```", "").strip())
     data['title'] = data['title'].upper() + " #Shorts #4K"
     return data
@@ -126,3 +126,4 @@ def create_ultimate_studio_short():
 
 if __name__ == "__main__":
     create_ultimate_studio_short()
+
