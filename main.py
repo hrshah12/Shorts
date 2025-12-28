@@ -1,3 +1,6 @@
+import PIL.Image
+if not hasattr(PIL.Image, 'ANTIALIAS'):
+    PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 import os, requests, json, math, numpy, io, time
 from urllib.parse import quote
 import PIL.Image
@@ -97,3 +100,4 @@ def create_studio_short():
 
 if __name__ == "__main__":
     create_studio_short()
+
