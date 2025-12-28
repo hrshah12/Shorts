@@ -1,5 +1,9 @@
 import os, requests, random, json
 import PIL.Image
+import math
+import numpy
+
+# Fix for MoviePy ANTIALIAS error
 if not hasattr(PIL.Image, 'ANTIALIAS'):
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 
@@ -15,78 +19,82 @@ PEXELS_KEY = os.getenv("PEXELS_KEY")
 client_gemini = genai.Client(api_key=GEMINI_KEY)
 client_eleven = ElevenLabs(api_key=ELEVEN_KEY)
 
-# 1. Automatic Niche Shuffling
-NICHES = [
-    "the complex cellular mechanics of the human body",
-    "how different species adapted unique survival functions",
-    "the physics of how galaxies are formed in deep space",
-    "the engineering behind the world's most complex megastructures",
-    "how the human brain processes consciousness"
-]
-
-def generate_pro_content():
-    topic = random.choice(NICHES)
+def generate_viral_script():
+    # Viral Niches with high "Curiosity Gaps"
+    niches = [
+        "the terrifying scale of the largest stars",
+        "why your brain creates false memories",
+        "the engineering secret of the Pyramids",
+        "how the immune system fights cellular horror",
+        "the physics of why time slows down in space"
+    ]
+    topic = random.choice(niches)
+    
     prompt = f"""
-    Act as a documentary director. Create a 50-second script about {topic}.
-    Return a JSON object with:
-    'title': A viral, curiosity-inducing YouTube Short title.
-    'description': A 2-sentence SEO description with hashtags.
-    'scenes': A list of 6 scenes, each with 'text' (narration) and 'visual_query' (2-word Pexels search).
+    Create a 55-second viral documentary script about {topic}. 
+    STRICT RULES:
+    1. START with a shocking 'Negative Hook' (e.g., 'You've been lied to about...').
+    2. END with a sentence that perfectly loops back to the first word of the script.
+    3. FORMAT as JSON: 
+       {{ "title": "Viral Title", "description": "SEO Desc", 
+         "scenes": [ {{"text": "1 short sentence", "visual_query": "specific keyword"}}, ... ] }}
+    4. Provide EXACTLY 12 SCENES for fast-paced cutting.
     """
     response = client_gemini.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-    clean_json = response.text.replace("```json", "").replace("```", "").strip()
-    return json.loads(clean_json)
+    return json.loads(response.text.replace("```json", "").replace("```", "").strip())
 
-def get_vertical_video(query, index):
-    # Requesting HD portrait videos from Pexels
-    url = f"https://api.pexels.com/videos/search?query={query}&per_page=1&orientation=portrait"
-    headers = {"Authorization": PEXELS_KEY}
-    r = requests.get(url, headers=headers).json()
-    video_data = r['videos'][0]['video_files'][0]
-    
-    video_url = video_data['link']
-    filename = f"scene_{index}.mp4"
-    with open(filename, 'wb') as f:
-        f.write(requests.get(video_url).content)
-    return filename
+def zoom_in_effect(clip, zoom_ratio=0.04):
+    """Smooth Ken Burns zoom-in effect."""
+    def effect(get_frame, t):
+        img = PIL.Image.fromarray(get_frame(t))
+        base_size = img.size
+        new_size = [
+            math.ceil(img.size[0] * (1 + (zoom_ratio * t))),
+            math.ceil(img.size[1] * (1 + (zoom_ratio * t)))
+        ]
+        img = img.resize(new_size, PIL.Image.LANCZOS)
+        x = (new_size[0] - base_size[0]) / 2
+        y = (new_size[1] - base_size[1]) / 2
+        img = img.crop([x, y, new_size[0] - x, new_size[1] - y]).resize(base_size, PIL.Image.LANCZOS)
+        return numpy.array(img)
+    return clip.transform(effect)
 
-def create_pro_short():
-    data = generate_pro_content()
-    print(f"🎬 Creating: {data['title']}")
+def create_viral_short():
+    data = generate_viral_script()
+    print(f"🚀 Viral Hook: {data['scenes'][0]['text']}")
     
-    # Save Metadata for the upload script
     with open("metadata.json", "w") as f:
         json.dump({"title": data['title'], "description": data['description']}, f)
 
-    final_clips = []
+    # Audio Generation using the fast Turbo model
     full_text = " ".join([s['text'] for s in data['scenes']])
-    
-    # Audio Generation
     audio_gen = client_eleven.text_to_speech.convert(
-        text=full_text, voice_id="cgSgspJ2msm6clMCkdW9", model_id="eleven_multilingual_v2"
+        text=full_text, voice_id="cgSgspJ2msm6clMCkdW9", model_id="eleven_turbo_v2_5"
     )
     with open("voice.mp3", "wb") as f:
         for chunk in audio_gen: f.write(chunk)
     
     voice_audio = AudioFileClip("voice.mp3")
-    duration_per_scene = voice_audio.duration / len(data['scenes'])
+    duration_per_clip = voice_audio.duration / 12
 
-    # Scene Processing
+    final_clips = []
     for i, scene in enumerate(data['scenes']):
-        raw_vid = get_vertical_video(scene['visual_query'], i)
-        clip = VideoFileClip(raw_vid)
+        # Fetch video
+        url = f"https://api.pexels.com/videos/search?query={scene['visual_query']}&per_page=1&orientation=portrait"
+        headers = {"Authorization": PEXELS_KEY}
+        r = requests.get(url, headers=headers).json()
+        vid_url = r['videos'][0]['video_files'][0]['link']
         
-        # EXACT 9:16 VERTICAL CROP (1080x1920)
-        # We resize based on height, then crop the sides to keep it centered
-        target_ratio = 9/16
-        clip = clip.resize(height=1920)
-        clip = clip.crop(x_center=clip.w/2, y_center=960, width=1080, height=1920)
-        clip = clip.set_duration(duration_per_scene)
+        with open(f"s_{i}.mp4", 'wb') as f: f.write(requests.get(vid_url).content)
         
-        # SUBTLE CAPTIONS: No background box, just a slight shadow
-        txt = TextClip(scene['text'], fontsize=40, color='white', font='Arial-Bold',
-                       method='caption', size=(850, None), stroke_color='black', stroke_width=1)
-        txt = txt.set_duration(duration_per_scene).set_position(('center', 1500))
+        clip = VideoFileClip(f"s_{i}.mp4").resize(height=1920)
+        clip = clip.crop(x_center=clip.w/2, y_center=960, width=1080, height=1920).set_duration(duration_per_clip)
+        
+        # Apply Zoom & Captions
+        clip = zoom_in_effect(clip)
+        txt = TextClip(scene['text'].upper(), fontsize=70, color='yellow', font='Arial-Bold',
+                       method='caption', size=(800, None), stroke_color='black', stroke_width=3)
+        txt = txt.set_duration(duration_per_clip).set_position(('center', 'center')) # CENTER PUNCH
         
         final_clips.append(CompositeVideoClip([clip, txt]))
 
@@ -95,7 +103,4 @@ def create_pro_short():
     final_v.write_videofile("final_short.mp4", fps=24, codec="libx264")
 
 if __name__ == "__main__":
-    create_pro_short()
-
-
-
+    create_viral_short()
