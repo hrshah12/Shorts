@@ -1,67 +1,94 @@
-import os
-import requests
+import os, requests, random, json
 from elevenlabs.client import ElevenLabs
-from moviepy.editor import VideoFileClip, AudioFileClip, TextClip, CompositeVideoClip
+from moviepy.editor import VideoFileClip, AudioFileClip, TextClip, CompositeVideoClip, concatenate_videoclips
 from google import genai
 
-# 1. Setup API Keys
+# Setup
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 ELEVEN_KEY = os.getenv("ELEVEN_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 
-# Initialize Clients
 client_gemini = genai.Client(api_key=GEMINI_KEY)
 client_eleven = ElevenLabs(api_key=ELEVEN_KEY)
 
-def generate_science_fact():
-    response = client_gemini.models.generate_content(
-        model="gemini-2.5-flash", 
-        contents="Give me one mind-blowing science fact that is under 20 words. No intro, just the fact."
-    )
-    return response.text
+# 1. Automatic Niche Shuffling
+NICHES = [
+    "the complex cellular mechanics of the human body",
+    "how different species adapted unique survival functions",
+    "the physics of how galaxies are formed in deep space",
+    "the engineering behind the world's most complex megastructures",
+    "how the human brain processes consciousness"
+]
 
-def get_pexels_video(query):
+def generate_pro_content():
+    topic = random.choice(NICHES)
+    prompt = f"""
+    Act as a documentary director. Create a 50-second script about {topic}.
+    Return a JSON object with:
+    'title': A viral, curiosity-inducing YouTube Short title.
+    'description': A 2-sentence SEO description with hashtags.
+    'scenes': A list of 6 scenes, each with 'text' (narration) and 'visual_query' (2-word Pexels search).
+    """
+    response = client_gemini.models.generate_content(model="gemini-1.5-flash", contents=prompt)
+    clean_json = response.text.replace("```json", "").replace("```", "").strip()
+    return json.loads(clean_json)
+
+def get_vertical_video(query, index):
+    # Requesting HD portrait videos from Pexels
     url = f"https://api.pexels.com/videos/search?query={query}&per_page=1&orientation=portrait"
     headers = {"Authorization": PEXELS_KEY}
     r = requests.get(url, headers=headers).json()
-    video_url = r['videos'][0]['video_files'][0]['link']
-    with open("background.mp4", 'wb') as f:
+    video_data = r['videos'][0]['video_files'][0]
+    
+    video_url = video_data['link']
+    filename = f"scene_{index}.mp4"
+    with open(filename, 'wb') as f:
         f.write(requests.get(video_url).content)
-    return "background.mp4"
+    return filename
 
-def create_short():
-    fact_text = generate_science_fact()
-    print(f"Fact: {fact_text}")
+def create_pro_short():
+    data = generate_pro_content()
+    print(f"🎬 Creating: {data['title']}")
     
-    # Generate Audio - UPDATED FOR 2025 SDK
-    audio_generator = client_eleven.text_to_speech.convert(
-        text=fact_text,
-        voice_id="cgSgspJ2msm6clMCkdW9", # This is the ID for 'Bella'
-        model_id="eleven_multilingual_v2",
-        output_format="mp3_44100_128"
+    # Save Metadata for the upload script
+    with open("metadata.json", "w") as f:
+        json.dump({"title": data['title'], "description": data['description']}, f)
+
+    final_clips = []
+    full_text = " ".join([s['text'] for s in data['scenes']])
+    
+    # Audio Generation
+    audio_gen = client_eleven.text_to_speech.convert(
+        text=full_text, voice_id="cgSgspJ2msm6clMCkdW9", model_id="eleven_multilingual_v2"
     )
-    
-    # Save audio chunks to a file
     with open("voice.mp3", "wb") as f:
-        for chunk in audio_generator:
-            if chunk:
-                f.write(chunk)
+        for chunk in audio_gen: f.write(chunk)
     
-    video_path = get_pexels_video("galaxy")
-    video_clip = VideoFileClip(video_path).subclip(0, 5)
-    audio_clip = AudioFileClip("voice.mp3")
-    video_clip = video_clip.set_duration(audio_clip.duration)
-    
-    txt_clip = TextClip(fact_text, fontsize=70, color='white', method='caption', size=(video_clip.w*0.8, None))
-    txt_clip = txt_clip.set_position('center').set_duration(audio_clip.duration)
-    
-    final_video = CompositeVideoClip([video_clip, txt_clip])
-    final_video.set_audio(audio_clip)
-    final_video.write_videofile("final_short.mp4", fps=24, codec="libx264")
+    voice_audio = AudioFileClip("voice.mp3")
+    duration_per_scene = voice_audio.duration / len(data['scenes'])
+
+    # Scene Processing
+    for i, scene in enumerate(data['scenes']):
+        raw_vid = get_vertical_video(scene['visual_query'], i)
+        clip = VideoFileClip(raw_vid)
+        
+        # EXACT 9:16 VERTICAL CROP (1080x1920)
+        # We resize based on height, then crop the sides to keep it centered
+        target_ratio = 9/16
+        clip = clip.resize(height=1920)
+        clip = clip.crop(x_center=clip.w/2, y_center=960, width=1080, height=1920)
+        clip = clip.set_duration(duration_per_scene)
+        
+        # SUBTLE CAPTIONS: No background box, just a slight shadow
+        txt = TextClip(scene['text'], fontsize=40, color='white', font='Arial-Bold',
+                       method='caption', size=(850, None), stroke_color='black', stroke_width=1)
+        txt = txt.set_duration(duration_per_scene).set_position(('center', 1500))
+        
+        final_clips.append(CompositeVideoClip([clip, txt]))
+
+    final_v = concatenate_videoclips(final_clips)
+    final_v.audio = voice_audio
+    final_v.write_videofile("final_short.mp4", fps=24, codec="libx264")
 
 if __name__ == "__main__":
-    create_short()
-
-
-
-
+    create_pro_short()
