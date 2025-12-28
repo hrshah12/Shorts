@@ -1,6 +1,8 @@
-moviepy>=2.0.0
+pip uninstall moviepy -y
+pip install moviepy==1.0.3
 google-genai
 elevenlabs
 requests
 pillow
 numpy
+
