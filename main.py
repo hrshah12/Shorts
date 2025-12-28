@@ -23,7 +23,7 @@ def get_viral_content(topic):
              "Return ONLY JSON: {'title': '', 'description': '', 'tags': [], 'scenes': [{'text': '', 'visual_query': ''}]}"
     
     # Tiered Fallback: Try 2.0 Flash first, then 1.5 Flash
-    for model_name in ["gemini-2.0-flash-lite", "gemini-3-pro-preview"]:
+    for model_name in ["gemini-2.0-flash", "gemini-1.5-flash"]:
         for attempt in range(3):
             try:
                 print(f"📡 Requesting content from {model_name}...")
@@ -128,5 +128,6 @@ def produce_viral_short():
 
 if __name__ == "__main__":
     produce_viral_short()
+
 
 
