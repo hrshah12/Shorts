@@ -33,17 +33,19 @@ def create_short():
     fact_text = generate_science_fact()
     print(f"Fact: {fact_text}")
     
-    # Generate Audio
-    audio = client_eleven.generate(
+    # Generate Audio - UPDATED FOR 2025 SDK
+    audio_generator = client_eleven.text_to_speech.convert(
         text=fact_text,
-        voice="Bella",
-        model="eleven_multilingual_v2"
+        voice_id="cgSgspJ2msm6clMCkdW9", # This is the ID for 'Bella'
+        model_id="eleven_multilingual_v2",
+        output_format="mp3_44100_128"
     )
     
-    # Save audio correctly for the new library
+    # Save audio chunks to a file
     with open("voice.mp3", "wb") as f:
-        for chunk in audio:
-            f.write(chunk)
+        for chunk in audio_generator:
+            if chunk:
+                f.write(chunk)
     
     video_path = get_pexels_video("galaxy")
     video_clip = VideoFileClip(video_path).subclip(0, 5)
@@ -59,6 +61,7 @@ def create_short():
 
 if __name__ == "__main__":
     create_short()
+
 
 
 
