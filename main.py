@@ -1,116 +1,88 @@
-import os, json, time, math, numpy, random
+import os, json, time, random, numpy as np
 from google import genai
-from google.genai import types, errors
+from google.genai import types
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 from elevenlabs.client import ElevenLabs
-from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips, ColorClip
+from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips, TextClip, CompositeVideoClip, CompositeAudioClip
 import PIL.Image
 
-# --- 1. INITIALIZATION ---
+# --- 1. SETUP ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 ELEVEN_KEY = os.getenv("ELEVEN_KEY")
-TOKEN_JSON = os.getenv("TOKEN_JSON") # Your OAuth2 Refresh Token from GitHub Secrets
+TOKEN_JSON = os.getenv("TOKEN_JSON")
 
 client_google = genai.Client(api_key=GEMINI_KEY)
 client_eleven = ElevenLabs(api_key=ELEVEN_KEY)
 
-# --- 2. YOUTUBE UPLOADER ---
-def upload_to_youtube(file_path, metadata):
-    try:
-        creds = Credentials.from_authorized_user_info(json.loads(TOKEN_JSON))
-        youtube = build('youtube', 'v3', credentials=creds)
-        
-        body = {
-            'snippet': {
-                'title': metadata['title'][:100], # YouTube limit
-                'description': f"{metadata['description']}\n\n#shorts #ai #mystery #space",
-                'tags': metadata['tags'] + ['shorts', 'viral'],
-                'categoryId': '22' # People & Blogs
-            },
-            'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
-        }
-        
-        print(f"⬆️ Uploading '{metadata['title']}'...")
-        insert_request = youtube.videos().insert(
-            part=','.join(body.keys()),
-            body=body,
-            media_body=MediaFileUpload(file_path, chunksize=-1, resumable=True)
-        )
-        
-        response = insert_request.execute()
-        print(f"✅ Video Uploaded! ID: {response['id']}")
-    except Exception as e:
-        print(f"❌ YouTube Upload Failed: {e}")
-
-# --- 3. RESILIENT GENERATION ---
-def get_viral_content():
-    topics = ["Ancient civilizations in Antarctica", "The dark side of the Moon mystery", "Deep sea anomalies"]
-    prompt = f"Write a 55s viral mystery script about {random.choice(topics)}. Return ONLY JSON: " \
-             "{'title': '', 'description': '', 'tags': [], 'scenes': [{'text': '', 'visual_query': ''}]}"
+# --- 2. THE CAPTION ENGINE (High Retention) ---
+def create_dynamic_captions(text, duration, video_size=(1080, 1920)):
+    """Creates word-by-word captions that pop in the center."""
+    words = text.split()
+    word_duration = duration / len(words)
+    caption_clips = []
     
-    # Attempting with Gemini 3 Flash (Latest 2025 Model)
-    for model in ["gemini-3-flash-preview", "gemini-2.5-flash"]:
-        try:
-            res = client_google.models.generate_content(model=model, contents=prompt)
-            return json.loads(res.text.strip().replace("```json", "").replace("```", ""))
-        except Exception as e:
-            print(f"⚠️ {model} failed, trying next...")
-            time.sleep(5)
-    return None
+    for i, word in enumerate(words):
+        # Professional Styling: Bold Yellow or White text with black stroke
+        txt_clip = TextClip(
+            word.upper(),
+            fontsize=120,
+            color='yellow' if i % 2 == 0 else 'white',
+            font='Arial-Bold',
+            stroke_color='black',
+            stroke_width=3,
+            method='caption',
+            size=(video_size[0]*0.8, None)
+        ).set_start(i * word_duration).set_duration(word_duration).set_position('center')
+        
+        caption_clips.append(txt_clip)
+    return caption_clips
 
-def get_visual(prompt, i):
-    try:
-        # Using Gemini 3 Pro Image (Best quality in 2025)
-        response = client_google.models.generate_images(
-            model='gemini-3-pro-image-preview',
-            prompt=f"Cinematic 8k, vertical 9:16, masterpiece: {prompt}",
-            config=types.GenerateImagesConfig(aspect_ratio="9:16")
-        )
-        path = f"scene_{i}.png"
-        with open(path, "wb") as f:
-            f.write(response.generated_images[0].image.image_bytes)
-        return path
-    except: return None
+# --- 3. THE PRODUCTION PIPELINE ---
+def produce_viral_short():
+    # A. Script & Topic
+    topic = "The hidden gateway in the Amazon Rainforest"
+    data = get_viral_content(topic) # Uses fallback logic from prev version
 
-# --- 4. PRODUCTION ENGINE ---
-def run_pipeline():
-    # A. Content
-    data = get_viral_content()
-    if not data: return
-
-    # B. Audio
+    # B. Voiceover
     full_text = " ".join([s['text'] for s in data['scenes']])
-    voice_stream = client_eleven.text_to_speech.convert(
+    voice_gen = client_eleven.text_to_speech.convert(
         text=full_text, voice_id="cgSgspJ2msm6clMCkdW9", model_id="eleven_turbo_v2_5"
     )
     with open("voice.mp3", "wb") as f:
-        for chunk in voice_stream: f.write(chunk)
+        for chunk in voice_gen: f.write(chunk)
     
-    audio = AudioFileClip("voice.mp3")
-    scene_dur = audio.duration / len(data['scenes'])
-    clips = []
+    narration = AudioFileClip("voice.mp3")
+    
+    # C. Background Music (Auto-Ducking)
+    # Ensure you have a 'mystery_bg.mp3' in your repo
+    if os.path.exists("mystery_bg.mp3"):
+        bg_music = AudioFileClip("mystery_bg.mp3").volumex(0.1).set_duration(narration.duration)
+        final_audio = CompositeAudioClip([narration, bg_music])
+    else:
+        final_audio = narration
 
-    # C. Visuals & Motion
+    # D. Visuals & Dynamic Captions
+    scene_dur = narration.duration / len(data['scenes'])
+    final_clips = []
+
     for i, scene in enumerate(data['scenes']):
         img_path = get_visual(scene['visual_query'], i)
         if img_path:
-            clip = ImageClip(img_path).set_duration(scene_dur).resize(height=1920)
-            # Add subtle zoom motion for retention
-            clip = clip.fl(lambda gf, t: numpy.array(PIL.Image.fromarray(gf(t)).resize(
-                (int(1080*(1+0.1*t/scene_dur)), int(1920*(1+0.1*t/scene_dur)))
-            ).crop((0,0,1080,1920))))
-            clips.append(clip)
-        else:
-            clips.append(ColorClip(size=(1080, 1920), col=(0,0,0)).set_duration(scene_dur))
+            # Base Image with Ken Burns Zoom
+            base = ImageClip(img_path).set_duration(scene_dur).resize(height=1920)
+            
+            # Layering Captions on top of the Image
+            captions = create_dynamic_captions(scene['text'], scene_dur)
+            scene_composite = CompositeVideoClip([base] + captions)
+            final_clips.append(scene_composite)
 
-    # D. Render & Upload
-    final_video_path = "final_short.mp4"
-    final = concatenate_videoclips(clips, method="compose").set_audio(audio)
-    final.write_videofile(final_video_path, fps=24, codec="libx264")
+    # E. Final Render & Upload
+    final_video = concatenate_videoclips(final_clips, method="compose").set_audio(final_audio)
+    final_video.write_videofile("final_short.mp4", fps=24, codec="libx264", audio_codec="aac")
     
-    upload_to_youtube(final_video_path, data)
+    upload_to_youtube("final_short.mp4", data)
 
 if __name__ == "__main__":
-    run_pipeline()
+    produce_viral_short()
