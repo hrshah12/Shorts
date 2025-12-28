@@ -15,7 +15,7 @@ client_eleven = ElevenLabs(api_key=ELEVEN_KEY)
 
 def generate_science_fact():
     response = client_gemini.models.generate_content(
-        model="gemini-1.5-flash-latest", 
+        model="gemini-2.5-flash", 
         contents="Give me one mind-blowing science fact that is under 20 words. No intro, just the fact."
     )
     return response.text
@@ -59,5 +59,6 @@ def create_short():
 
 if __name__ == "__main__":
     create_short()
+
 
 
