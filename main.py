@@ -1,4 +1,4 @@
-import os, json, base64, re, pickle, math, numpy, PIL.Image, io, wave
+import os, json, base64, re, pickle, math, numpy, PIL.Image, wave
 from google import genai
 from google.genai import types
 from googleapiclient.discovery import build
@@ -17,16 +17,16 @@ def get_yt_creds():
 
 youtube = build('youtube', 'v3', credentials=get_yt_creds())
 
-# --- 2. AUDIO GENERATION (Fixed ID) ---
+# --- 2. AUDIO GENERATION (Fixed) ---
 def make_audio(text, i):
-    # This specific ID is the most reliable for API Key auth right now
-    audio_model = "gemini-2.5-flash-preview-tts"
+    # We use the experimental model which has the "AUDIO" modality enabled for public keys
+    audio_model = "gemini-2.0-flash-exp" 
     
     try:
         print(f"🎙️ Generating Audio for Scene {i}...")
         response = client.models.generate_content(
             model=audio_model,
-            contents=f"Read this as a gripping narrator: {text}",
+            contents=f"Read this text clearly and slowly as a narrator: {text}",
             config=types.GenerateContentConfig(
                 response_modalities=["AUDIO"],
                 speech_config=types.SpeechConfig(
@@ -37,52 +37,68 @@ def make_audio(text, i):
             )
         )
         
-        raw_audio_data = response.candidates[0].content.parts[0].inline_data.data
+        # Extract raw audio bytes
+        raw_audio = response.candidates[0].content.parts[0].inline_data.data
         path = f"audio_{i}.wav"
         
-        # Write valid WAV header (24kHz, 16-bit, Mono)
+        # MANUAL WAV HEADER FIX (Required for Gemini Audio)
+        # Gemini sends raw PCM (24kHz, 1ch, 16-bit) -> We must wrap it in a WAV container
         with wave.open(path, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(24000)
-            wf.writeframes(raw_audio_data)
+            wf.setnchannels(1)      # Mono
+            wf.setsampwidth(2)      # 16-bit
+            wf.setframerate(24000)  # 24kHz
+            wf.writeframes(raw_audio)
+            
         return path
     except Exception as e:
-        print(f"⚠️ Audio error: {e}. Using fallback silence.")
-        # Fallback to an empty file so the process continues
+        print(f"⚠️ Audio failed for Scene {i}: {e}")
         return None
 
-# --- 3. THE PRODUCTION PIPELINE (Fixed Image Method) ---
+# --- 3. PRODUCTION PIPELINE ---
 def produce_short():
     print("🤖 Planning Script...")
-    prompt = "Write a 55s science mystery script. Format: JSON only. {\"title\": \"\", \"description\": \"\", \"scenes\": [{\"text\": \"\", \"visual_query\": \"\"}]}"
-    res = client.models.generate_content(model="gemini-2.0-flash", contents=prompt)
+    # Use standard Flash for logic/scripting
+    res = client.models.generate_content(
+        model="gemini-2.0-flash", 
+        contents="Write a 55s science mystery script. Format: JSON only. {\"title\": \"\", \"description\": \"\", \"scenes\": [{\"text\": \"\", \"visual_query\": \"\"}]}"
+    )
     data = json.loads(re.search(r'\{.*\}', res.text, re.DOTALL).group())
     
     v_clips, a_clips = [], []
+    
     for i, scene in enumerate(data['scenes']):
-        print(f"🎬 Scene {i+1}...")
+        # Audio Step
         a_path = make_audio(scene['text'], i)
-        if not a_path: continue
+        if not a_path: continue # Skip scene if audio fails
         
         a_clip = AudioFileClip(a_path)
         a_clips.append(a_clip)
 
-        # FIX: The method is generate_image (singular) in SDK 0.3.0
+        # Image Step (FIXED: Singular 'generate_image')
         print(f"🖼️ Generating Image {i}...")
-        img_res = client.models.generate_image(
-            model='imagen-3.0-generate-002',
-            prompt=f"Cinematic 8k: {scene['visual_query']}",
-            config=types.GenerateImageConfig(aspect_ratio="9:16")
-        )
-        
-        img_path = f"img_{i}.png"
-        # Accessing the image bytes correctly
-        with open(img_path, "wb") as f:
-            f.write(img_res.image.image_bytes)
-        
-        clip = ImageClip(img_path).set_duration(a_clip.duration).resize(height=1920)
-        v_clips.append(clip)
+        try:
+            img_res = client.models.generate_image(
+                model='imagen-3.0-generate-002',
+                prompt=f"Cinematic 8k, photorealistic: {scene['visual_query']}",
+                config=types.GenerateImageConfig(aspect_ratio="9:16")
+            )
+            
+            img_path = f"img_{i}.png"
+            # Access single image result
+            with open(img_path, "wb") as f:
+                f.write(img_res.generated_image.image_bytes)
+            
+            # Create Clip
+            clip = ImageClip(img_path).set_duration(a_clip.duration).resize(height=1920)
+            v_clips.append(clip)
+            
+        except Exception as e:
+            print(f"⚠️ Image failed: {e}")
+            continue
+
+    if not v_clips:
+        print("❌ No clips generated. Exiting.")
+        return
 
     print("🎞️ Assembling Video...")
     video = concatenate_videoclips(v_clips, method="compose").set_audio(concatenate_audioclips(a_clips))
@@ -95,7 +111,7 @@ def produce_short():
               "status": {"privacyStatus": "public"}},
         media_body=MediaFileUpload("final_short.mp4", chunksize=-1, resumable=True)
     ).execute()
-    print("✅ Done!")
+    print("✅ Video Live!")
 
 if __name__ == "__main__":
     produce_short()
