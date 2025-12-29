@@ -17,10 +17,10 @@ def get_yt_creds():
 
 youtube = build('youtube', 'v3', credentials=get_yt_creds())
 
-# --- 2. AUDIO GENERATION (Fixed) ---
+# --- 2. AUDIO GENERATION ---
 def make_audio(text, i):
-    # We use the experimental model which has the "AUDIO" modality enabled for public keys
-    audio_model = "gemini-2.0-flash-exp" 
+    # Trying the specific model ID for native audio
+    audio_model = "gemini-2.0-flash-exp"
     
     try:
         print(f"🎙️ Generating Audio for Scene {i}...")
@@ -37,16 +37,14 @@ def make_audio(text, i):
             )
         )
         
-        # Extract raw audio bytes
         raw_audio = response.candidates[0].content.parts[0].inline_data.data
         path = f"audio_{i}.wav"
         
-        # MANUAL WAV HEADER FIX (Required for Gemini Audio)
-        # Gemini sends raw PCM (24kHz, 1ch, 16-bit) -> We must wrap it in a WAV container
+        # MANUAL WAV HEADER FIX
         with wave.open(path, "wb") as wf:
-            wf.setnchannels(1)      # Mono
-            wf.setsampwidth(2)      # 16-bit
-            wf.setframerate(24000)  # 24kHz
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
             wf.writeframes(raw_audio)
             
         return path
@@ -57,7 +55,6 @@ def make_audio(text, i):
 # --- 3. PRODUCTION PIPELINE ---
 def produce_short():
     print("🤖 Planning Script...")
-    # Use standard Flash for logic/scripting
     res = client.models.generate_content(
         model="gemini-2.0-flash", 
         contents="Write a 55s science mystery script. Format: JSON only. {\"title\": \"\", \"description\": \"\", \"scenes\": [{\"text\": \"\", \"visual_query\": \"\"}]}"
@@ -67,16 +64,15 @@ def produce_short():
     v_clips, a_clips = [], []
     
     for i, scene in enumerate(data['scenes']):
-        # Audio Step
         a_path = make_audio(scene['text'], i)
-        if not a_path: continue # Skip scene if audio fails
+        if not a_path: continue
         
         a_clip = AudioFileClip(a_path)
         a_clips.append(a_clip)
 
-        # Image Step (FIXED: Singular 'generate_image')
         print(f"🖼️ Generating Image {i}...")
         try:
+            # FIXED: Using singular 'generate_image'
             img_res = client.models.generate_image(
                 model='imagen-3.0-generate-002',
                 prompt=f"Cinematic 8k, photorealistic: {scene['visual_query']}",
@@ -84,11 +80,10 @@ def produce_short():
             )
             
             img_path = f"img_{i}.png"
-            # Access single image result
             with open(img_path, "wb") as f:
+                # FIXED: Accessing 'generated_image' (singular)
                 f.write(img_res.generated_image.image_bytes)
             
-            # Create Clip
             clip = ImageClip(img_path).set_duration(a_clip.duration).resize(height=1920)
             v_clips.append(clip)
             
