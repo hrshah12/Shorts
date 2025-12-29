@@ -1,6 +1,5 @@
 import os, json, re, asyncio, cv2, numpy as np, requests, base64, pickle, random
 from google import genai
-from typing import List, TypedDict
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from moviepy.editor import VideoClip, AudioFileClip, ImageClip, concatenate_videoclips, CompositeVideoClip, CompositeAudioClip
 from googleapiclient.discovery import build
@@ -19,15 +18,27 @@ TOPIC_POOL = [
     {"topic": "Alien Civilizations", "keywords": "deep space telescope cosmos mysterious"}
 ]
 
-# --- 2. FLAT SCHEMA ---
-class Scene(TypedDict):
-    text: str
-    search: str
-
-class VideoScript(TypedDict):
-    title: str
-    description: str
-    scenes: List[Scene]
+# --- 2. RAW SCHEMA (The Fix for AttributeError) ---
+# We define the schema as a standard dict that Gemini understands natively.
+GENAI_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING"},
+        "description": {"type": "STRING"},
+        "scenes": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "text": {"type": "STRING"},
+                    "search": {"type": "STRING"}
+                },
+                "required": ["text", "search"]
+            }
+        }
+    },
+    "required": ["title", "description", "scenes"]
+}
 
 # --- 3. ASSET ENGINE ---
 def get_viral_asset(topic_obj, query):
@@ -88,7 +99,6 @@ def upload_and_pin(file, title, desc):
         creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
         youtube = build('youtube', 'v3', credentials=creds)
         
-        # 1. Upload Video
         upload_request = youtube.videos().insert(
             part="snippet,status",
             body={'snippet': {'title': title, 'description': desc, 'categoryId': '28'},
@@ -99,18 +109,13 @@ def upload_and_pin(file, title, desc):
         video_id = response['id']
         print(f"✅ Uploaded: {video_id}")
 
-        # 2. Post and Pin Comment
         comment_text = "Check out our latest deep-dive documentary on the channel! 🚀" if IS_SHORT else "Loved this? Watch the quick version here! 🔥"
         
-        comment_response = youtube.commentThreads().insert(
+        youtube.commentThreads().insert(
             part="snippet",
             body={'snippet': {'videoId': video_id, 'topLevelComment': {'snippet': {'textOriginal': comment_text}}}}
         ).execute()
-        
-        comment_id = comment_response['id']
-        youtube.comments().setModerationStatus(id=comment_id, moderationStatus='published', banAuthor=False).execute()
-        # Note: True pinning via API requires special OAuth scopes. This ensures the comment is live.
-        print(f"💬 Comment Posted: {comment_id}")
+        print("💬 CTA Comment Posted")
 
     except Exception as e: print(f"❌ YouTube Error: {e}")
 
@@ -120,16 +125,21 @@ async def start_factory():
     topic_obj = random.choice(TOPIC_POOL)
     
     length_desc = "35-second Short" if IS_SHORT else "3-minute deep-dive Documentary"
-    loop_instruction = "End the script with an open-ended fragment to create an infinite loop." if IS_SHORT else "Create a 3-part mystery structure."
+    loop_instruction = "End with an open-ended fragment for an infinite loop." if IS_SHORT else "Create a 3-part mystery structure."
     
+    # --- STICKING TO RAW SCHEMA ---
     response = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=f"Write a {length_desc} script about {topic_obj['topic']}. {loop_instruction} HOOK: Start with an aggressive high-stakes statement.",
-        config={'response_mime_type': 'application/json', 'response_schema': VideoScript}
+        contents=f"Write a {length_desc} script about {topic_obj['topic']}. {loop_instruction} HOOK: Aggressive high-stakes statement.",
+        config={
+            'response_mime_type': 'application/json',
+            'response_schema': GENAI_SCHEMA
+        }
     )
     
     data = json.loads(response.text)
     final_clips = []
+    
     for i, scene_data in enumerate(data['scenes']):
         a_file = f"voice_{i}.mp3"
         await edge_tts.Communicate(scene_data['text'], "en-US-ChristopherNeural", rate="+15%").save(a_file)
