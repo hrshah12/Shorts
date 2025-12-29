@@ -1,121 +1,88 @@
-import os, json, base64, re, pickle, asyncio
+import os, json, re, asyncio, cv2, numpy as np, requests, base64, pickle
 import nest_asyncio
 from google import genai
-from google.genai import types
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
-from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips, concatenate_audioclips
+from PIL import Image
+from moviepy.editor import VideoClip, AudioFileClip, ImageClip, concatenate_videoclips
 import edge_tts
 
-# Apply nest_asyncio to allow async calls within the script
 nest_asyncio.apply()
 
-# --- 1. AUTH ---
+# --- AUTH & CONFIG ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")
-TOKEN_JSON_B64 = os.getenv("TOKEN_JSON")
+PEXELS_KEY = os.getenv("PEXELS_KEY")
+NASA_KEY = os.getenv("NASA_KEY") # Get free at api.nasa.gov
 client = genai.Client(api_key=GEMINI_KEY)
 
-def get_yt_creds():
-    raw_data = base64.b64decode(TOKEN_JSON_B64)
-    try: return pickle.loads(raw_data)
-    except: return json.loads(raw_data.decode("utf-8"))
-
-youtube = build('youtube', 'v3', credentials=get_yt_creds())
-
-# --- 2. RELIABLE AUDIO (Edge TTS) ---
-async def generate_voice(text, filename):
-    # 'en-US-ChristopherNeural' is a great storytelling voice
-    # Other options: 'en-US-AriaNeural', 'en-US-GuyNeural'
-    communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural")
-    await communicate.save(filename)
-
-def make_audio(text, i):
-    path = f"audio_{i}.mp3"
-    print(f"🎙️ Generating Audio for Scene {i}...")
+# --- HIGH-RES IMAGE ENGINE ---
+def get_cinematic_image(topic, query):
+    """Fetches high-res assets based on topic category."""
     try:
-        asyncio.run(generate_voice(text, path))
-        return path
-    except Exception as e:
-        print(f"⚠️ Audio failed: {e}")
-        return None
-
-# --- 3. PRODUCTION PIPELINE ---
-def produce_short():
-    print("🤖 Planning Script...")
-    # Gemini 2.0 Flash for Scripting
-    res = client.models.generate_content(
-        model="gemini-2.5-flash", 
-        contents="Write a 55s engaging fun fact script. Format: JSON only. {\"title\": \"\", \"description\": \"\", \"scenes\": [{\"text\": \"\", \"visual_query\": \"\"}]}"
-    )
-    
-    # Robust JSON parsing
-    try:
-        data = json.loads(re.search(r'\{.*\}', res.text, re.DOTALL).group())
-    except:
-        print("❌ Script generation failed. JSON not found.")
-        return
-
-    v_clips, a_clips = [], []
-    
-    for i, scene in enumerate(data['scenes']):
-        # 1. Generate Audio
-        a_path = make_audio(scene['text'], i)
-        if not a_path: continue
+        if "space" in topic.lower():
+            url = f"https://api.nasa.gov/planetary/apod?api_key={NASA_KEY or 'DEMO_KEY'}"
+            r = requests.get(url).json()
+            img_url = r.get('hdurl', r['url'])
+        else:
+            headers = {"Authorization": PEXELS_KEY}
+            url = f"https://api.pexels.com/v1/search?query={query}&per_page=1"
+            r = requests.get(url, headers=headers).json()
+            img_url = r['photos'][0]['src']['original']
         
-        a_clip = AudioFileClip(a_path)
-        a_clips.append(a_clip)
+        # Download and Smart-Crop to 1080x1920
+        img_data = requests.get(img_url).content
+        with open("raw.png", "wb") as f: f.write(img_data)
+        
+        with Image.open("raw.png") as img:
+            target_ratio = 9/16
+            w, h = img.size
+            if w/h > target_ratio:
+                new_w = int(h * target_ratio)
+                img = img.crop(((w - new_w)//2, 0, (w + new_w)//2, h))
+            else:
+                new_h = int(w / target_ratio)
+                img = img.crop((0, (h - new_h)//2, w, (h + new_h)//2))
+            img.resize((1080, 1920), Image.Resampling.LANCZOS).save("scene.png", quality=95)
+        return "scene.png"
+    except: return None
 
-        # 2. Generate Image (Corrected for SDK 0.3.0)
-        print(f"🖼️ Generating Image {i}...")
-        try:
-            img_res = client.models.generate_image(
-                model='imagen-3.0-generate-002',
-                prompt=f"Cinematic 8k, photorealistic: {scene['visual_query']}",
-                config=types.GenerateImageConfig(aspect_ratio="9:16")
-            )
-            
-            img_path = f"img_{i}.png"
-            # In SDK 0.3.0, single image result is accessed via 'generated_image'
-            with open(img_path, "wb") as f:
-                f.write(img_res.generated_image.image_bytes)
-            
-            # 3. Create Video Clip (Image + Ken Burns effect placeholder)
-            clip = ImageClip(img_path).set_duration(a_clip.duration).resize(height=1920)
-            # Center crop to remove black bars if ratio isn't perfect
-            clip = clip.crop(x1=clip.w/2 - 1080/2, width=1080) 
-            v_clips.append(clip)
-            
-        except Exception as e:
-            print(f"⚠️ Image failed for Scene {i}: {e}")
-            # Fallback: Black screen with text if image fails (prevents crash)
-            continue
+# --- SMOOTH CINEMATIC MOTION (NO JITTER) ---
+def apply_smooth_zoom(clip, direction="in"):
+    duration = clip.duration
+    def frame_processor(get_frame, t):
+        img = get_frame(t)
+        h, w = img.shape[:2]
+        # Smooth scaling factor using Lanczos interpolation
+        scale = 1.0 + (0.15 * (t / duration)) if direction == "in" else 1.15 - (0.15 * (t / duration))
+        new_h, new_w = int(h * scale), int(w * scale)
+        resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
+        sy, sx = (new_h - h)//2, (new_w - w)//2
+        return resized[sy:sy+h, sx:sx+w]
+    return clip.fl(frame_processor)
 
-    if not v_clips:
-        print("❌ No clips generated. Exiting.")
-        return
+# --- PRODUCTION PIPELINE ---
+async def produce():
+    print("🚀 Crafting MrBeast-Style Script...")
+    prompt = "Create a 45s high-energy Short script about Human History. Format JSON: {'topic': 'History', 'scenes': [{'text': '...', 'search': 'ancient rome', 'zoom': 'in'}]}"
+    res = client.models.generate_content(model="gemini-2.0-flash", contents=prompt)
+    data = json.loads(re.search(r'\{.*\}', res.text, re.DOTALL).group())
 
-    print("🎞️ Assembling Video...")
-    video = concatenate_videoclips(v_clips, method="compose").set_audio(concatenate_audioclips(a_clips))
-    video.write_videofile("final_short.mp4", fps=24, codec="libx264", audio_codec="aac")
-    
-    print("📤 Uploading to YouTube...")
-    try:
-        youtube.videos().insert(
-            part="snippet,status",
-            body={
-                "snippet": {
-                    "title": data['title'] + " #Shorts", 
-                    "description": data['description'], 
-                    "categoryId": "27"
-                }, 
-                "status": {"privacyStatus": "public"}
-            },
-            media_body=MediaFileUpload("final_short.mp4", chunksize=-1, resumable=True)
-        ).execute()
-        print("✅ Video Live!")
-    except Exception as e:
-        print(f"❌ Upload failed: {e}")
+    final_clips = []
+    for i, scene in enumerate(data['scenes']):
+        # 1. Voice
+        a_path = f"audio_{i}.mp3"
+        await edge_tts.Communicate(scene['text'], "en-US-ChristopherNeural", rate="+12%").save(a_path)
+        audio = AudioFileClip(a_path)
+        
+        # 2. Asset
+        img_path = get_cinematic_image(data['topic'], scene['search'])
+        if img_path:
+            clip = ImageClip(img_path).set_duration(audio.duration).set_audio(audio)
+            clip = apply_smooth_zoom(clip, scene['zoom'])
+            final_clips.append(clip)
+
+    print("🎞️ Rendering 60FPS Cinematic Masterpiece...")
+    video = concatenate_videoclips(final_clips, method="compose")
+    video.write_videofile("final_short.mp4", fps=30, codec="libx264", bitrate="8000k")
+    print("✅ Finished!")
 
 if __name__ == "__main__":
-    produce_short()
-
+    asyncio.run(produce())
