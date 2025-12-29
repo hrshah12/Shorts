@@ -1,8 +1,9 @@
-name: Viral Short Factory
+name: Viral Factory
 on:
   schedule:
-    - cron: '0 12 * * *'  # Automatically runs daily
-  workflow_dispatch:      # Manual trigger
+    - cron: '30 18 * * *'  # 12:00 AM IST (Long Video)
+    - cron: '30 6 * * *'   # 12:00 PM IST (Shorts)
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,15 +13,15 @@ jobs:
         uses: actions/setup-python@v4
         with:
           python-version: '3.11'
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          pip install -r requirement.txt
       - name: Run Engine
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
           NASA_KEY: ${{ secrets.NASA_KEY }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
-        run: python main.py
+          IS_SHORT: ${{ github.event.schedule == '30 6 * * *' && 'true' || 'false' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          pip install -r requirement.txt
+          python main.py
