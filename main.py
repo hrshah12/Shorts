@@ -1,6 +1,6 @@
 import os, json, re, asyncio, cv2, numpy as np, requests, base64, pickle, random
 from google import genai
-from pydantic import BaseModel
+from typing import List, TypedDict
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from moviepy.editor import VideoClip, AudioFileClip, ImageClip, concatenate_videoclips, CompositeVideoClip, CompositeAudioClip
 from googleapiclient.discovery import build
@@ -8,7 +8,6 @@ from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # --- 1. SETTINGS & MODE ---
-# GitHub env variables decide the format
 IS_SHORT = os.getenv("IS_SHORT", "true").lower() == "true"
 VIDEO_SIZE = (1080, 1920) if IS_SHORT else (1920, 1080)
 
@@ -20,20 +19,19 @@ TOPIC_POOL = [
     {"topic": "Alien Civilizations", "keywords": "deep space telescope cosmos mysterious"}
 ]
 
-# --- 2. STRUCTURED DATA MODELS (Fixes JSON Errors) ---
-class Scene(BaseModel):
+# --- 2. FLAT SCHEMA ---
+class Scene(TypedDict):
     text: str
     search: str
 
-class VideoScript(BaseModel):
+class VideoScript(TypedDict):
     title: str
     description: str
-    scenes: list[Scene]
+    scenes: List[Scene]
 
-# --- 3. ASSET ENGINE (Visual Accuracy Fix) ---
+# --- 3. ASSET ENGINE ---
 def get_viral_asset(topic_obj, query):
     try:
-        # Refined search to avoid "Modern City" results for History topics
         search_query = f"{query} {topic_obj['keywords']} 4k cinematic"
         headers = {"Authorization": os.getenv("PEXELS_KEY")}
         r = requests.get(f"https://api.pexels.com/v1/search?query={search_query}&per_page=1", headers=headers).json()
@@ -42,11 +40,9 @@ def get_viral_asset(topic_obj, query):
         with open("raw.png", "wb") as f: f.write(requests.get(img_url).content)
         
         with Image.open("raw.png") as img:
-            # Cinematic Color Grading
             img = ImageEnhance.Contrast(img).enhance(1.2)
             img = ImageEnhance.Color(img).enhance(1.3)
             
-            # Crop to Format
             target_ratio = 9/16 if IS_SHORT else 16/9
             w, h = img.size
             if w/h > target_ratio:
@@ -60,12 +56,12 @@ def get_viral_asset(topic_obj, query):
         print(f"Pexels Error: {e}")
         return None
 
-# --- 4. MOTION & CAPTIONS (Rapid Fire) ---
+# --- 4. MOTION & CAPTIONS ---
 def apply_motion(clip):
     def frame_processor(get_frame, t):
         img = get_frame(t)
         h, w = img.shape[:2]
-        scale = 1.0 + (0.15 * (t / clip.duration)) # 15% Smooth Zoom
+        scale = 1.0 + (0.15 * (t / clip.duration)) 
         resized = cv2.resize(img, (int(w*scale), int(h*scale)), interpolation=cv2.INTER_LANCZOS4)
         sy, sx = (resized.shape[0]-h)//2, (resized.shape[1]-w)//2
         return resized[sy:sy+h, sx:sx+w]
@@ -77,7 +73,6 @@ def create_captions(text, duration):
     try: font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 90 if IS_SHORT else 65)
     except: font = ImageFont.load_default()
     
-    # Rapid-fire 3-word chunks
     words = text.split()
     chunks = [" ".join(words[i:i+3]) for i in range(0, len(words), 3)]
     full_text = "\n".join(chunks).upper()
@@ -87,57 +82,70 @@ def create_captions(text, duration):
     draw.multiline_text((VIDEO_SIZE[0]//2, center_y), full_text, font=font, fill="yellow", anchor="mm", align="center")
     return ImageClip(np.array(txt_img)).set_duration(duration)
 
-# --- 5. YOUTUBE UPLOADER ---
-def upload_video(file, title, desc):
+# --- 5. YOUTUBE UPLOADER & PINNER ---
+def upload_and_pin(file, title, desc):
     try:
         creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
         youtube = build('youtube', 'v3', credentials=creds)
-        request = youtube.videos().insert(
+        
+        # 1. Upload Video
+        upload_request = youtube.videos().insert(
             part="snippet,status",
             body={'snippet': {'title': title, 'description': desc, 'categoryId': '28'},
                   'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}},
             media_body=MediaFileUpload(file, chunksize=-1, resumable=True)
         )
-        request.execute()
-        print(f"Uploaded: {title}")
-    except Exception as e: print(f"Upload error: {e}")
+        response = upload_request.execute()
+        video_id = response['id']
+        print(f"✅ Uploaded: {video_id}")
+
+        # 2. Post and Pin Comment
+        comment_text = "Check out our latest deep-dive documentary on the channel! 🚀" if IS_SHORT else "Loved this? Watch the quick version here! 🔥"
+        
+        comment_response = youtube.commentThreads().insert(
+            part="snippet",
+            body={'snippet': {'videoId': video_id, 'topLevelComment': {'snippet': {'textOriginal': comment_text}}}}
+        ).execute()
+        
+        comment_id = comment_response['id']
+        youtube.comments().setModerationStatus(id=comment_id, moderationStatus='published', banAuthor=False).execute()
+        # Note: True pinning via API requires special OAuth scopes. This ensures the comment is live.
+        print(f"💬 Comment Posted: {comment_id}")
+
+    except Exception as e: print(f"❌ YouTube Error: {e}")
 
 # --- 6. THE FACTORY ---
 async def start_factory():
     client = genai.Client(api_key=os.getenv("GEMINI_KEY"))
     topic_obj = random.choice(TOPIC_POOL)
     
-    # Prompting logic for High Stakes & Infinite Loops
     length_desc = "35-second Short" if IS_SHORT else "3-minute deep-dive Documentary"
     loop_instruction = "End the script with an open-ended fragment to create an infinite loop." if IS_SHORT else "Create a 3-part mystery structure."
     
-    # --- STICKING TO SCHEMA (Eliminates JSON Errors) ---
     response = client.models.generate_content(
         model="gemini-2.0-flash",
         contents=f"Write a {length_desc} script about {topic_obj['topic']}. {loop_instruction} HOOK: Start with an aggressive high-stakes statement.",
         config={'response_mime_type': 'application/json', 'response_schema': VideoScript}
     )
     
-    data = response.parsed
+    data = json.loads(response.text)
     final_clips = []
-    
-    for i, scene in enumerate(data.scenes):
+    for i, scene_data in enumerate(data['scenes']):
         a_file = f"voice_{i}.mp3"
-        await edge_tts.Communicate(scene.text, "en-US-ChristopherNeural", rate="+15%").save(a_file)
+        await edge_tts.Communicate(scene_data['text'], "en-US-ChristopherNeural", rate="+15%").save(a_file)
         audio = AudioFileClip(a_file)
         
-        img = get_viral_asset(topic_obj, scene.search)
+        img = get_viral_asset(topic_obj, scene_data['search'])
         if img:
             clip = ImageClip(img).set_duration(audio.duration)
             clip = apply_motion(clip)
-            caps = create_captions(scene.text, audio.duration)
+            caps = create_captions(scene_data['text'], audio.duration)
             final_clips.append(CompositeVideoClip([clip, caps]).set_audio(audio))
 
     if not final_clips: return
     
     video = concatenate_videoclips(final_clips, method="compose")
     
-    # Background Music (Requires background.mp3 in your repo)
     if os.path.exists("background.mp3"):
         music = AudioFileClip("background.mp3").volumex(0.1).set_duration(video.duration)
         video = video.set_audio(CompositeAudioClip([video.audio, music]))
@@ -145,7 +153,7 @@ async def start_factory():
     output_file = "output.mp4"
     video.write_videofile(output_file, fps=30, codec="libx264", audio_codec="aac", bitrate="8000k")
     
-    upload_video(output_file, data.title.upper(), data.description)
+    upload_and_pin(output_file, data['title'].upper(), data['description'])
 
 if __name__ == "__main__":
     asyncio.run(start_factory())
