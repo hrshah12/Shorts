@@ -5,6 +5,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips, concatenate_audioclips
+import pickle
 
 # --- 1. CONFIG & AUTH ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")      # Raw API Key from AI Studio
@@ -14,13 +15,23 @@ LOCATION = "us-central1"
 def get_yt_creds():
     if not TOKEN_JSON_B64:
         raise ValueError("❌ TOKEN_JSON secret is empty!")
-    yt_info = json.loads(base64.b64decode(TOKEN_JSON_B64).decode("utf-8"))
-    return Credentials.from_authorized_user_info(yt_info)
-
-# Initialize Clients
-# Note: vertexai is False because we are using a Gemini API Key, not GCP IAM
-client = genai.Client(api_key=GEMINI_KEY)
-youtube = build('youtube', 'v3', credentials=get_yt_creds())
+    
+    # Decode the Base64 back into raw bytes
+    raw_data = base64.b64decode(TOKEN_JSON_B64)
+    
+    try:
+        # Try loading as Pickle first (common for Google Auth tokens)
+        creds = pickle.loads(raw_data)
+        print("✅ Authenticated using Pickle format")
+        return creds
+    except Exception:
+        try:
+            # Fallback to JSON if Pickle fails
+            yt_info = json.loads(raw_data.decode("utf-8"))
+            print("✅ Authenticated using JSON format")
+            return Credentials.from_authorized_user_info(yt_info)
+        except Exception as e:
+            raise ValueError(f"❌ Failed to decode token as Pickle or JSON: {e}")
 
 # --- 2. THE ENGINE ---
 def make_audio(text, i):
@@ -99,3 +110,4 @@ def produce_short():
 
 if __name__ == "__main__":
     produce_short()
+
