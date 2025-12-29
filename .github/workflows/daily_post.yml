@@ -1,38 +1,34 @@
-name: Daily Science Short
+name: Automated Mystery Shorts
+
 on:
   schedule:
-    - cron: '0 2 * * *'
-  workflow_dispatch: 
+    - cron: '30 6 * * *'  # 12:00 PM IST
+    - cron: '30 18 * * *' # 12:00 AM IST
+  workflow_dispatch:
 
 jobs:
-  generate-and-upload:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v3
-
-      - name: Install System Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick
-          sudo sed -i 's/domain="path" rights="none" pattern="@\*"/domain="path" rights="read|write" pattern="@*"/g' /etc/ImageMagick-6/policy.xml
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Install Python Libraries
-        run: pip install google-genai elevenlabs moviepy==1.0.3 requests google-api-python-client google-auth-oauthlib
-
-      - name: Decode YouTube Token
-        run: echo "${{ secrets.YT_TOKEN_BASE64 }}" | base64 --decode > token.pickle
-
-      - name: Run Everything
-        env:
-          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
-          ELEVEN_KEY: ${{ secrets.ELEVEN_KEY }}
-          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+      - name: System Deps
         run: |
-          python main.py
-          python upload_to_yt.py
+          sudo apt-get update
+          sudo apt-get install -y imagemagick ffmpeg
+          sudo sed -i 's/none/read,write/g' /etc/ImageMagick-6/policy.xml
+
+      - name: Install Requirements
+        run: pip install -r requirements.txt
+
+      - name: Run Script
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+        run: python main.py
