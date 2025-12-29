@@ -1,6 +1,7 @@
-google-genai>=1.2.0
-Pillow==9.5.0
+google-genai==0.3.0
+google-api-python-client==2.155.0
+google-auth-oauthlib==1.2.1
+google-auth-httplib2==0.2.0
 moviepy==1.0.3
-elevenlabs
-numpy
-requests
+Pillow==10.4.0
+numpy==1.26.4
