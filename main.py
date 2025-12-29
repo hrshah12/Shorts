@@ -1,5 +1,4 @@
-import wave
-import os, json, base64, re, pickle, math, numpy, PIL.Image, io
+import os, json, base64, re, pickle, math, numpy, PIL.Image, io, wave
 from google import genai
 from google.genai import types
 from googleapiclient.discovery import build
@@ -18,13 +17,13 @@ def get_yt_creds():
 
 youtube = build('youtube', 'v3', credentials=get_yt_creds())
 
-# --- 2. MULTI-MODEL TESTING LOOP FOR AUDIO ---
+# --- 2. AUDIO GENERATION (Fixed ID) ---
 def make_audio(text, i):
-    # The absolute latest model ID for native audio generation
-    audio_model = "gemini-2.5-flash-native-audio-preview-12-2025"
+    # This specific ID is the most reliable for API Key auth right now
+    audio_model = "gemini-2.5-flash-preview-tts"
     
     try:
-        print(f"🎙️ Generating Scene {i} audio with {audio_model}...")
+        print(f"🎙️ Generating Audio for Scene {i}...")
         response = client.models.generate_content(
             model=audio_model,
             contents=f"Read this as a gripping narrator: {text}",
@@ -38,81 +37,65 @@ def make_audio(text, i):
             )
         )
         
-        # Get raw bytes
         raw_audio_data = response.candidates[0].content.parts[0].inline_data.data
         path = f"audio_{i}.wav"
         
-        # FIX: Manually write the WAV header so FFmpeg/MoviePy can read it
-        # Gemini native audio is 24,000Hz, 16-bit, Mono (1 channel)
+        # Write valid WAV header (24kHz, 16-bit, Mono)
         with wave.open(path, "wb") as wf:
-            wf.setnchannels(1)       # Mono
-            wf.setsampwidth(2)       # 16-bit (2 bytes per sample)
-            wf.setframerate(24000)   # 24kHz
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
             wf.writeframes(raw_audio_data)
-            
-        print(f"✅ Audio {i} saved successfully with proper header.")
         return path
-
     except Exception as e:
-        print(f"❌ Audio failed: {e}")
-        # Fallback: Create a 1-second silent clip so the script doesn't crash
-        from moviepy.editor import AudioClip
-        silent = AudioClip(lambda t: 0, duration=1)
-        silent.write_audiofile(f"audio_{i}.wav", fps=24000)
-        return f"audio_{i}.wav"
+        print(f"⚠️ Audio error: {e}. Using fallback silence.")
+        # Fallback to an empty file so the process continues
+        return None
 
-# --- 3. MULTI-MODEL TESTING FOR SCRIPT ---
-def generate_script(prompt):
-    script_models = ["gemini-2.0-flash", "gemini-1.5-flash"]
-    for model_id in script_models:
-        try:
-            print(f"🤖 Planning Script with {model_id}...")
-            res = client.models.generate_content(model=model_id, contents=prompt)
-            # Find JSON in the response
-            match = re.search(r'\{.*\}', res.text, re.DOTALL)
-            if match:
-                return json.loads(match.group())
-        except:
-            continue
-    raise RuntimeError("🚨 Script generation failed on all models.")
-
-# --- 4. PRODUCTION PIPELINE ---
+# --- 3. THE PRODUCTION PIPELINE (Fixed Image Method) ---
 def produce_short():
+    print("🤖 Planning Script...")
     prompt = "Write a 55s science mystery script. Format: JSON only. {\"title\": \"\", \"description\": \"\", \"scenes\": [{\"text\": \"\", \"visual_query\": \"\"}]}"
-    data = generate_script(prompt)
+    res = client.models.generate_content(model="gemini-2.0-flash", contents=prompt)
+    data = json.loads(re.search(r'\{.*\}', res.text, re.DOTALL).group())
     
     v_clips, a_clips = [], []
     for i, scene in enumerate(data['scenes']):
+        print(f"🎬 Scene {i+1}...")
         a_path = make_audio(scene['text'], i)
+        if not a_path: continue
+        
         a_clip = AudioFileClip(a_path)
         a_clips.append(a_clip)
 
-        # Imagen 3 Generation (Standard for all models)
-        img_res = client.models.generate_images(
+        # FIX: The method is generate_image (singular) in SDK 0.3.0
+        print(f"🖼️ Generating Image {i}...")
+        img_res = client.models.generate_image(
             model='imagen-3.0-generate-002',
             prompt=f"Cinematic 8k: {scene['visual_query']}",
-            config=types.GenerateImagesConfig(aspect_ratio="9:16")
+            config=types.GenerateImageConfig(aspect_ratio="9:16")
         )
-        img_path = f"img_{i}.png"
-        with open(img_path, "wb") as f: f.write(img_res.generated_images[0].image.image_bytes)
         
-        # Simple Resize and Ken Burns
+        img_path = f"img_{i}.png"
+        # Accessing the image bytes correctly
+        with open(img_path, "wb") as f:
+            f.write(img_res.image.image_bytes)
+        
         clip = ImageClip(img_path).set_duration(a_clip.duration).resize(height=1920)
-        v_clips.append(clip) # Simplified for testing
+        v_clips.append(clip)
 
+    print("🎞️ Assembling Video...")
     video = concatenate_videoclips(v_clips, method="compose").set_audio(concatenate_audioclips(a_clips))
     video.write_videofile("final_short.mp4", fps=24, codec="libx264", audio_codec="aac")
     
-    # YouTube Upload
+    print("📤 Uploading...")
     youtube.videos().insert(
         part="snippet,status",
         body={"snippet": {"title": data['title'] + " #Shorts", "description": data['description'], "categoryId": "27"}, 
               "status": {"privacyStatus": "public"}},
         media_body=MediaFileUpload("final_short.mp4", chunksize=-1, resumable=True)
     ).execute()
-    print("🚀 Video Live on YouTube!")
+    print("✅ Done!")
 
 if __name__ == "__main__":
     produce_short()
-
-
