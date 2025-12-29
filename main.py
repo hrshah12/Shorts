@@ -7,124 +7,140 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import edge_tts
 
-# --- 1. SETTINGS & TREND SCANNER ---
+# --- 1. SETTINGS ---
 IS_SHORT = os.getenv("IS_SHORT", "true").lower() == "true"
 VIDEO_SIZE = (1080, 1920) if IS_SHORT else (1920, 1080)
 
-def get_trending_topic():
-    # Fallback to high-retention niches if API fails
-    trends = ["James Webb Telescope Discovery", "Ancient Egyptian Technology", "Deep Sea Megalodon Evidence", "Mars Colony Architecture"]
-    return random.choice(trends)
-
+# --- 2. ELITE SCHEMA (With Keyword Refiner) ---
 GENAI_SCHEMA = {
     "type": "OBJECT",
     "properties": {
         "title": {"type": "STRING"},
         "description": {"type": "STRING"},
-        "thumb_text": {"type": "STRING"},
-        "ticker_text": {"type": "STRING"}, # News ticker content
+        "ticker_text": {"type": "STRING"},
         "scenes": {
             "type": "ARRAY",
             "items": {
                 "type": "OBJECT",
-                "properties": {"text": {"type": "STRING"}, "search": {"type": "STRING"}},
-                "required": ["text", "search"]
+                "properties": {
+                    "text": {"type": "STRING"},
+                    "search_queries": {
+                        "type": "ARRAY", 
+                        "items": {"type": "STRING"} # List of 3 backup search terms
+                    }
+                },
+                "required": ["text", "search_queries"]
             }
         }
     },
-    "required": ["title", "description", "thumb_text", "ticker_text", "scenes"]
+    "required": ["title", "description", "ticker_text", "scenes"]
 }
 
-# --- 2. THE TICKER ENGINE (News Overlay) ---
+# --- 3. ASSET FETCHING WITH BACKUPS ---
+def fetch_best_asset(queries):
+    """Tries multiple keywords until a high-quality asset is found."""
+    headers = {"Authorization": os.getenv("PEXELS_KEY")}
+    for query in queries:
+        try:
+            # Adding 'cinematic' to every query for better results
+            url = f"https://api.pexels.com/v1/search?query={query} cinematic&per_page=1"
+            r = requests.get(url, headers=headers).json()
+            if r.get('photos'):
+                img_url = r['photos'][0]['src']['large2x']
+                with open("raw.png", "wb") as f: f.write(requests.get(img_url).content)
+                return "raw.png"
+        except Exception as e:
+            print(f"Query '{query}' failed: {e}")
+            continue
+    return None
+
+# --- 4. THE TICKER ENGINE (Fixed Channel Error) ---
 def create_ticker_overlay(text, duration):
-    """Creates a scrolling news ticker at the bottom of the video."""
     def make_frame(t):
-        img = Image.new('RGBA', VIDEO_SIZE, (0, 0, 0, 0))
+        img = Image.new('RGB', VIDEO_SIZE, (0, 0, 0))
         draw = ImageDraw.Draw(img)
-        try: font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 40)
+        try: font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 45)
         except: font = ImageFont.load_default()
         
-        # Red bar background
-        bar_h = 60
-        bar_y = VIDEO_SIZE[1] - 100
-        draw.rectangle([0, bar_y, VIDEO_SIZE[0], bar_y + bar_h], fill=(200, 0, 0, 200))
+        bar_h, bar_y = 70, VIDEO_SIZE[1] - 120
+        draw.rectangle([0, bar_y, VIDEO_SIZE[0], bar_y + bar_h], fill=(180, 0, 0))
         
-        # Scrolling logic
-        full_text = f" BREAKING NEWS: {text}          " * 3
-        w, _ = draw.textbbox((0,0), full_text, font=font)[2:]
-        x_speed = 150 # pixels per second
-        x_pos = VIDEO_SIZE[0] - (x_speed * t) % (w + VIDEO_SIZE[0])
-        
-        draw.text((x_pos, bar_y + 10), full_text, font=font, fill="white")
+        scroll_text = f"  🔥 BREAKING: {text}          " * 3
+        w = draw.textlength(scroll_text, font=font)
+        x_pos = VIDEO_SIZE[0] - (180 * t) % (w + VIDEO_SIZE[0])
+        draw.text((x_pos, bar_y + 12), scroll_text, font=font, fill="white")
         return np.array(img)
-    
-    return VideoClip(make_frame, duration=duration).set_ismask(False)
 
-# --- 3. AUDIO FIX: PROPER CONCATENATION ---
-def get_looped_background(audio_path, target_duration):
-    """Fixes the AttributeError by using concatenate_audioclips."""
-    bg = AudioFileClip(audio_path)
-    if bg.duration < target_duration:
-        n_loops = int(np.ceil(target_duration / bg.duration))
-        bg = concatenate_audioclips([bg] * n_loops)
-    return bg.subclip(0, target_duration).volumex(0.1)
+    mask_clip = VideoClip(lambda t: np.where(make_frame(t) == 0, 0, 1)[:,:,0], duration=duration, ismask=True)
+    return VideoClip(make_frame, duration=duration).set_mask(mask_clip)
 
-# --- 4. PRODUCTION & UPLOADER ---
+# --- 5. IMAGE ENHANCEMENT ---
+def process_image(img_path):
+    with Image.open(img_path) as img:
+        img = img.convert("RGB")
+        target_ratio = VIDEO_SIZE[0]/VIDEO_SIZE[1]
+        w, h = img.size
+        if w/h > target_ratio:
+            new_w = int(h * target_ratio); img = img.crop(((w - new_w)//2, 0, (w + new_w)//2, h))
+        else:
+            new_h = int(w / target_ratio); img = img.crop((0, (h - new_h)//2, w, (h + new_h)//2))
+            
+        img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
+        img = ImageEnhance.Contrast(img).enhance(1.3)
+        img = ImageEnhance.Color(img).enhance(1.3).filter(ImageFilter.SHARPEN)
+        img.save("processed.png")
+    return "processed.png"
+
+# --- 6. PRODUCTION FACTORY ---
 async def start_factory():
     client = genai.Client(api_key=os.getenv("GEMINI_KEY"))
-    creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
-    youtube = build('youtube', 'v3', credentials=creds)
     
-    trend = get_trending_topic()
+    # Prompting for high-impact storytelling
+    prompt = """
+    Create a viral documentary script. 
+    Topic: A terrifying or mysterious scientific/historical discovery.
+    For 'search_queries', provide 3 specific cinematic keywords (e.g. ['nebula telescope deep space', 'ancient ruins jungle mist']).
+    """
+    
     response = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=f"Viral script about {trend}.",
+        contents=prompt,
         config={'response_mime_type': 'application/json', 'response_schema': GENAI_SCHEMA}
     )
     
     data = json.loads(response.text)
     final_clips = []
-    hero_image = None
     
     for i, scene in enumerate(data['scenes']):
         a_file = f"v_{i}.mp3"
         await edge_tts.Communicate(scene['text'], "en-US-ChristopherNeural", rate="+15%").save(a_file)
         audio = AudioFileClip(a_file)
         
-        # Fetch asset
-        headers = {"Authorization": os.getenv("PEXELS_KEY")}
-        r = requests.get(f"https://api.pexels.com/v1/search?query={scene['search']}&per_page=1", headers=headers).json()
-        img_url = r['photos'][0]['src']['original']
-        img_raw = f"raw_{i}.png"
-        with open(img_raw, "wb") as f: f.write(requests.get(img_url).content)
-        
-        if i == 0: hero_image = img_raw
-        with Image.open(img_raw) as img:
-            img.resize(VIDEO_SIZE).save(f"f_{i}.png")
-        
-        final_clips.append(ImageClip(f"f_{i}.png").set_duration(audio.duration).set_audio(audio))
+        # Use the Keyword Refiner
+        img_raw = fetch_best_asset(scene['search_queries'])
+        if img_raw:
+            processed = process_image(img_raw)
+            # Safe resize animation to prevent 'Broadcast' errors
+            clip = ImageClip(processed).set_duration(audio.duration).set_audio(audio)
+            clip = clip.resize(lambda t: 1 + 0.03 * t) 
+            final_clips.append(clip)
 
+    if not final_clips: return
     video = concatenate_videoclips(final_clips, method="compose")
     
-    # Add News Ticker
+    # Overlay Ticker
     ticker = create_ticker_overlay(data['ticker_text'], video.duration)
     video = CompositeVideoClip([video, ticker])
 
+    # Audio Loop Fix
     if os.path.exists("background.mp3"):
-        bg = get_looped_background("background.mp3", video.duration)
-        video = video.set_audio(CompositeAudioClip([video.audio, bg]))
+        bg = AudioFileClip("background.mp3")
+        if bg.duration < video.duration:
+            bg = concatenate_audioclips([bg] * int(np.ceil(video.duration/bg.duration)))
+        video = video.set_audio(CompositeAudioClip([video.audio, bg.subclip(0, video.duration).volumex(0.12)]))
 
-    video.write_videofile("output.mp4", fps=24, codec="libx264")
-    
-    # Uploading
-    req = youtube.videos().insert(
-        part="snippet,status",
-        body={'snippet': {'title': data['title'], 'description': data['description'], 'categoryId': '28'},
-              'status': {'privacyStatus': 'public'}},
-        media_body=MediaFileUpload("output.mp4", chunksize=-1, resumable=True)
-    )
-    req.execute()
-    print(f"✅ Success: {data['title']}")
+    video.write_videofile("output.mp4", fps=24, codec="libx264", audio_codec="aac")
+    print(f"✅ Created: {data['title']}")
 
 if __name__ == "__main__":
     asyncio.run(start_factory())
