@@ -23,7 +23,7 @@ youtube = build('youtube', 'v3', credentials=get_yt_creds())
 def make_audio(text, i):
     print(f"🎙️ Gemini speaking scene {i}...")
     response = client.models.generate_content(
-        model="gemini-2.5-flash-tts",
+        model="gemini-1.5-flash",
         contents=f"Read this as a gripping documentary narrator: {text}",
         config=types.GenerateContentConfig(
             response_modalities=["AUDIO"],
@@ -93,4 +93,5 @@ def produce_short():
 
 if __name__ == "__main__":
     produce_short()
+
 
