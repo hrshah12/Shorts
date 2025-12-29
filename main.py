@@ -44,7 +44,7 @@ def produce_short():
     print("🤖 Planning Script...")
     # Gemini 2.0 Flash for Scripting
     res = client.models.generate_content(
-        model="gemini-2.0-flash", 
+        model="gemini-2.5-flash", 
         contents="Write a 55s engaging fun fact script. Format: JSON only. {\"title\": \"\", \"description\": \"\", \"scenes\": [{\"text\": \"\", \"visual_query\": \"\"}]}"
     )
     
@@ -118,3 +118,4 @@ def produce_short():
 
 if __name__ == "__main__":
     produce_short()
+
