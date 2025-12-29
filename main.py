@@ -19,38 +19,46 @@ youtube = build('youtube', 'v3', credentials=get_yt_creds())
 
 # --- 2. MULTI-MODEL TESTING LOOP FOR AUDIO ---
 def make_audio(text, i):
-    # Models to test for Native TTS (in order of preference)
-    test_models = [
-        "gemini-2.5-flash-preview-tts",
-        "gemini-2.5-flash",
-        "gemini-2.0-flash"
-    ]
+    # The absolute latest model ID for native audio generation
+    audio_model = "gemini-2.5-flash-native-audio-preview-12-2025"
     
-    for model_id in test_models:
-        try:
-            print(f"🎙️ Trying Audio with {model_id} (Scene {i})...")
-            response = client.models.generate_content(
-                model=model_id,
-                contents=f"Read this as a gripping narrator: {text}",
-                config=types.GenerateContentConfig(
-                    response_modalities=["AUDIO"],
-                    speech_config=types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Puck")
-                        )
+    try:
+        print(f"🎙️ Generating Scene {i} audio with {audio_model}...")
+        response = client.models.generate_content(
+            model=audio_model,
+            contents=f"Read this as a gripping narrator: {text}",
+            config=types.GenerateContentConfig(
+                response_modalities=["AUDIO"],
+                speech_config=types.SpeechConfig(
+                    voice_config=types.VoiceConfig(
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Puck")
                     )
                 )
             )
-            audio_bytes = response.candidates[0].content.parts[0].inline_data.data
-            path = f"audio_{i}.wav"
-            with open(path, "wb") as f: f.write(audio_bytes)
-            print(f"✅ Success with {model_id}")
-            return path
-        except Exception as e:
-            print(f"❌ {model_id} failed: {str(e)[:50]}...")
-            continue
+        )
+        
+        # Get raw bytes
+        raw_audio_data = response.candidates[0].content.parts[0].inline_data.data
+        path = f"audio_{i}.wav"
+        
+        # FIX: Manually write the WAV header so FFmpeg/MoviePy can read it
+        # Gemini native audio is 24,000Hz, 16-bit, Mono (1 channel)
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(1)       # Mono
+            wf.setsampwidth(2)       # 16-bit (2 bytes per sample)
+            wf.setframerate(24000)   # 24kHz
+            wf.writeframes(raw_audio_data)
             
-    raise RuntimeError("🚨 All audio models failed. Check if Native Audio is enabled for your API Key.")
+        print(f"✅ Audio {i} saved successfully with proper header.")
+        return path
+
+    except Exception as e:
+        print(f"❌ Audio failed: {e}")
+        # Fallback: Create a 1-second silent clip so the script doesn't crash
+        from moviepy.editor import AudioClip
+        silent = AudioClip(lambda t: 0, duration=1)
+        silent.write_audiofile(f"audio_{i}.wav", fps=24000)
+        return f"audio_{i}.wav"
 
 # --- 3. MULTI-MODEL TESTING FOR SCRIPT ---
 def generate_script(prompt):
@@ -105,3 +113,4 @@ def produce_short():
 
 if __name__ == "__main__":
     produce_short()
+
