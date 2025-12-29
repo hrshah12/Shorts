@@ -1,4 +1,5 @@
 google-genai==0.3.0
+google-cloud-text-to-speech==2.17.2
 google-api-python-client==2.155.0
 google-auth==2.37.0
 moviepy==1.0.3
