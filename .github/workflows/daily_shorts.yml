@@ -1,27 +1,34 @@
 name: Automated Mystery Shorts
+
 on:
   schedule:
-    - cron: '30 6 * * *'  # 12:00 PM IST
-    - cron: '30 18 * * *' # 12:00 AM IST
-  workflow_dispatch:
+    - cron: '30 6 * * *'  # 12:00 PM IST (UTC 06:30)
+    - cron: '30 18 * * *' # 12:00 AM IST (UTC 18:30)
+  workflow_dispatch:      # Manual trigger button
+
 jobs:
   production:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout Code
         uses: actions/checkout@v4
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: System Deps
+
+      - name: Install System Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y imagemagick ffmpeg
+          # CRITICAL FIX for MoviePy Text and Image processing
           sudo sed -i 's/none/read,write/g' /etc/ImageMagick-6/policy.xml
-      - name: Install Py Deps
+
+      - name: Install Python Requirements
         run: pip install -r requirement.txt
-      - name: Run
+
+      - name: Run Automation
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
