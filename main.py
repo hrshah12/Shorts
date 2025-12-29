@@ -1,7 +1,6 @@
 import os
 import json
 import base64
-import wave
 import re
 import pickle
 from google import genai
@@ -9,7 +8,9 @@ from google.genai import types
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
-from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips, concatenate_audioclips
+from moviepy.editor import (ImageClip, AudioFileClip, concatenate_videoclips, 
+                            concatenate_audioclips, CompositeAudioClip)
+from moviepy.audio.fx.all import volumex
 
 # --- 1. CONFIGURATION ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")
@@ -36,102 +37,78 @@ youtube = build('youtube', 'v3', credentials=yt_creds)
 # --- 2. CORE FUNCTIONS ---
 
 def make_audio(text, i):
-    """Generates audio with error handling for empty text."""
+    """Generates speech using Gemini 2.0 Multimodal Audio."""
     tone = "spooky" if "[SPOOKY]" in text.upper() else "storyteller" if "[STORYTELLER]" in text.upper() else "mysterious"
     clean_text = re.sub(r"\[.*?\]", "", text).strip()
     
-    if not clean_text:
-        clean_text = "..." # Fallback for empty scene text
-
+    print(f"🎙️ AI Narrating ({tone}): {clean_text[:30]}...")
     res = client.models.generate_content(
-        model="gemini-2.5-flash-tts",
-        contents=f"Narrate this in a {tone} cinematic voice: {clean_text}",
-        config=types.GenerateContentConfig(
-            response_modalities=["AUDIO"],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Aoede")
-                )
-            )
-        )
+        model="gemini-2.0-flash",
+        contents=f"Narrate this in a {tone} cinematic voice. Response format: AUDIO. Text: {clean_text}",
+        config=types.GenerateContentConfig(response_modalities=["AUDIO"])
     )
     
     path = f"audio_{i}.wav"
-    audio_bytes = res.candidates[0].content.parts[0].inline_data.data
-    with wave.open(path, "wb") as wf:
-        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(24000)
-        wf.writeframes(audio_bytes)
+    audio_b64 = res.candidates[0].content.parts[0].inline_data.data
+    with open(path, "wb") as f:
+        f.write(base64.b64decode(audio_b64))
     return path
+
+def upload_to_youtube(file_path, metadata):
+    print("📤 Uploading to YouTube...")
+    body = {
+        'snippet': {
+            'title': (metadata.get('title', 'AI Mystery') + " #shorts")[:100],
+            'description': metadata.get('description', 'Automated AI Content'),
+            'tags': ['shorts', 'mystery', 'ai'],
+            'categoryId': '22'
+        },
+        'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
+    }
+    youtube.videos().insert(
+        part=','.join(body.keys()), body=body,
+        media_body=MediaFileUpload(file_path, chunksize=-1, resumable=True)
+    ).execute()
 
 def produce_short():
     print("🤖 Generating Script...")
-    # More explicit prompt to force correct JSON keys
-    prompt = (
-        "Write a 50s mystery script. Return ONLY a JSON object with this exact structure: "
-        '{"title": "string", "description": "string", "scenes": [{"text": "[TONE] text", "visual_query": "prompt"}]}'
-    )
+    prompt = ("Write a 50s mystery script. Return ONLY JSON: "
+              '{"title": "string", "description": "string", "scenes": [{"text": "[SPOOKY] text", "visual_query": "prompt"}]}')
     res = client.models.generate_content(model="gemini-2.0-flash", contents=prompt)
     
-    # Robust JSON extraction
-    raw_text = res.text.strip()
-    json_match = re.search(r'\{.*\}', raw_text, re.DOTALL)
-    if not json_match:
-        raise ValueError(f"Could not find JSON in AI response: {raw_text}")
-    
+    json_match = re.search(r'\{.*\}', res.text, re.DOTALL)
     data = json.loads(json_match.group())
-
-    # Ensure 'scenes' exists
-    scenes = data.get('scenes', data.get('script', []))
-    if not scenes:
-        raise KeyError("The AI failed to generate a list of 'scenes'.")
+    scenes = data.get('scenes', [])
 
     v_clips, a_clips = [], []
-
     for i, scene in enumerate(scenes):
-        # SAFELY get 'text' and 'visual_query'
-        scene_text = scene.get('text', scene.get('content', '...'))
-        visual_prompt = scene.get('visual_query', scene.get('visual', 'Atmospheric mystery'))
-        
-        print(f"🎬 Processing Scene {i+1}: {scene_text[:30]}...")
-        
-        # Audio
-        a_path = make_audio(scene_text, i)
-        audio = AudioFileClip(a_path)
-        a_clips.append(audio)
+        a_path = make_audio(scene.get('text', ''), i)
+        voice_clip = AudioFileClip(a_path)
+        a_clips.append(voice_clip)
 
-        # Visuals
         img_res = client.models.generate_images(
             model='imagen-3.0-generate-002',
-            prompt=f"Vertical 9:16, cinematic, 8k, hyper-realistic: {visual_prompt}",
+            prompt=f"Vertical 9:16, cinematic: {scene.get('visual_query', 'mystery')}",
             config=types.GenerateImagesConfig(aspect_ratio="9:16")
         )
         img_path = f"img_{i}.png"
-        with open(img_path, "wb") as f: 
-            f.write(img_res.generated_images[0].image.image_bytes)
-        
-        v_clips.append(ImageClip(img_path).set_duration(audio.duration).resize(height=1920))
+        with open(img_path, "wb") as f: f.write(img_res.generated_images[0].image.image_bytes)
+        v_clips.append(ImageClip(img_path).set_duration(voice_clip.duration).resize(height=1920))
+
+    print("🎵 Mixing Audio & Ducking...")
+    voice_final = concatenate_audioclips(a_clips)
+    if os.path.exists("background.mp3"):
+        bg_music = AudioFileClip("background.mp3").volumex(0.15).set_duration(voice_final.duration)
+        final_audio = CompositeAudioClip([bg_music, voice_final])
+    else:
+        final_audio = voice_final
 
     print("🎞️ Rendering Final Video...")
-    final_audio = concatenate_audioclips(a_clips)
-    final_video = concatenate_videoclips(v_clips, method="compose").set_audio(final_audio)
-    final_video.write_videofile("final_short.mp4", fps=24, codec="libx264", audio_codec="aac")
+    video = concatenate_videoclips(v_clips, method="compose").set_audio(final_audio)
+    video.write_videofile("final_short.mp4", fps=24, codec="libx264", audio_codec="aac")
     
-    # Metadata for upload
-    metadata = {
-        'title': data.get('title', 'AI Mystery'),
-        'description': data.get('description', 'AI Generated Short'),
-        'tags': data.get('tags', [])
-    }
-    
-    # (Assuming upload_to_youtube function is defined as before)
-    # upload_to_youtube("final_short.mp4", metadata)
-    print("✅ All Done!")
+    upload_to_youtube("final_short.mp4", data)
+    print("✅ Process Completed!")
 
 if __name__ == "__main__":
-    try:
-        produce_short()
-    except Exception as e:
-        print(f"❌ CRITICAL ERROR: {str(e)}")
-        import traceback
-        traceback.print_exc() # This will help us see exactly where it fails
-        exit(1)
+    produce_short()
