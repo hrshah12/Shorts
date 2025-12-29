@@ -19,8 +19,8 @@ jobs:
           sudo sed -i 's/none/read,write/g' /etc/ImageMagick-6/policy.xml
       - name: Install Py
         run: pip install -r requirement.txt
-      - name: Run
+      - name: Run Bot
         env:
-          GCP_SERVICE_ACCOUNT_JSON: ${{ secrets.GCP_SERVICE_ACCOUNT_JSON }}
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
         run: python main.py
