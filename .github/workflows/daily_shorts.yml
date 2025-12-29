@@ -1,26 +1,24 @@
-name: Automated Science Shorts
+name: Generate Cinematic Short
 on:
-  schedule:
-    - cron: '30 6 * * *'
-    - cron: '30 18 * * *'
   workflow_dispatch:
 jobs:
-  production:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v3
+      - name: Setup Python
+        uses: actions/setup-python@v4
         with:
           python-version: '3.11'
-      - name: System Deps
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick ffmpeg
-          sudo sed -i 's/none/read,write/g' /etc/ImageMagick-6/policy.xml
-      - name: Install Py
-        run: pip install -r requirement.txt
-      - name: Run Bot
+          sudo apt-get install -y ffmpeg
+          pip install -r requirements.txt
+      - name: Run Short Factory
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+          NASA_KEY: ${{ secrets.NASA_KEY }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
         run: python main.py
