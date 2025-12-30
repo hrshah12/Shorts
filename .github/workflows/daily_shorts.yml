@@ -1,27 +1,39 @@
 name: Viral Factory
+
 on:
   schedule:
-    - cron: '30 18 * * *'  # 12:00 AM IST (Long Video)
-    - cron: '30 6 * * *'   # 12:00 PM IST (Shorts)
+    - cron: '30 6 * * *'    # 12:00 PM IST (Daily Shorts)
+    - cron: '30 18 * * *'   # 12:00 AM IST (Daily Shorts)
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v3
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
       - name: Setup Python
         uses: actions/setup-python@v4
         with:
           python-version: '3.11'
-      - name: Run Engine
-        env:
-          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
-          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
-          NASA_KEY: ${{ secrets.NASA_KEY }}
-          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
-          IS_SHORT: ${{ github.event.schedule == '30 6 * * *' && 'true' || 'false' }}
+
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
           pip install -r requirement.txt
+
+      - name: Run Viral Engine
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+          PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+        run: |
           python main.py
