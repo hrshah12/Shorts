@@ -24,7 +24,11 @@ PIXABAY_KEY = os.getenv("PIXABAY_KEY")
 if not GEMINI_KEY:
     raise RuntimeError("❌ GEMINI_KEY missing")
 
-FALLBACK_IMAGE = "assets/fallback.jpg"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FALLBACK_IMAGE = os.path.join(BASE_DIR, "assets", "fallback.jpg")
+
+if not os.path.exists(FALLBACK_IMAGE):
+    raise FileNotFoundError(f"Fallback image not found at {FALLBACK_IMAGE}")
 
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
@@ -344,3 +348,4 @@ async def run():
 # =========================
 if __name__ == "__main__":
     asyncio.run(run())
+
