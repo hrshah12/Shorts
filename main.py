@@ -53,7 +53,6 @@ GENAI_SCHEMA = {
     "properties": {
         "title": {"type": "STRING"},
         "description": {"type": "STRING"},
-        "ticker_text": {"type": "STRING"},
         "scenes": {
             "type": "ARRAY",
             "minItems": 6,
@@ -71,7 +70,7 @@ GENAI_SCHEMA = {
             }
         }
     },
-    "required": ["title","description","ticker_text","scenes"]
+    "required": ["title","description","scenes"]
 }
 
 # ======================================================
@@ -79,7 +78,7 @@ GENAI_SCHEMA = {
 # ======================================================
 def generate_placeholder():
     path = os.path.join(BASE_DIR, "auto_fallback.jpg")
-    Image.new("RGB", VIDEO_SIZE, (15, 15, 15)).save(path)
+    Image.new("RGB", VIDEO_SIZE, (12, 12, 12)).save(path)
     return path
 
 FALLBACK_IMAGE = generate_placeholder()
@@ -96,7 +95,9 @@ def fetch_image(query):
             timeout=10
         )
         if r.status_code == 200 and r.json().get("photos"):
-            return requests.get(r.json()["photos"][0]["src"]["large2x"], timeout=10).content
+            return requests.get(
+                r.json()["photos"][0]["src"]["large2x"], timeout=10
+            ).content
     except:
         pass
 
@@ -113,14 +114,16 @@ def fetch_image(query):
             timeout=10
         )
         if r.status_code == 200 and r.json().get("hits"):
-            return requests.get(r.json()["hits"][0]["largeImageURL"], timeout=10).content
+            return requests.get(
+                r.json()["hits"][0]["largeImageURL"], timeout=10
+            ).content
     except:
         pass
 
     return open(FALLBACK_IMAGE, "rb").read()
 
 # ======================================================
-# AUDIO LOOPING (SAFE)
+# AUDIO LOOPING
 # ======================================================
 def loop_audio_to_duration(audio, target_duration):
     if audio.duration >= target_duration:
@@ -129,7 +132,7 @@ def loop_audio_to_duration(audio, target_duration):
     return concatenate_audioclips([audio] * loops).subclip(0, target_duration)
 
 # ======================================================
-# SSML VOICE (SAFE, NO F-STRINGS)
+# SSML VOICE (SAFE)
 # ======================================================
 async def generate_voice(text, out):
     break_tag = '<break time="650ms"/>'
@@ -181,14 +184,16 @@ def cinematic_image(raw):
     return "processed.png"
 
 # ======================================================
-# SUBTITLES (PILLOW 10 SAFE)
+# SUBTITLES (RGB ONLY — NO ALPHA)
 # ======================================================
 def subtitle_clip(text, duration):
     words = text.split()
 
     def make_frame(t):
-        img = Image.new("RGBA", VIDEO_SIZE, (0,0,0,0))
+        # RGB frame (3 channels ONLY)
+        img = Image.new("RGB", VIDEO_SIZE, (0, 0, 0))
         draw = ImageDraw.Draw(img)
+
         try:
             font = ImageFont.truetype(
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 85
@@ -200,18 +205,19 @@ def subtitle_clip(text, duration):
         word = words[idx].upper()
         lw = word.lower()
 
-        color = (255,255,255,255)
+        color = (255,255,255)
         if lw in KEYWORDS["red"]:
-            color = (255,65,65,255)
+            color = (255,65,65)
         elif lw in KEYWORDS["yellow"]:
-            color = (255,225,50,255)
+            color = (255,225,50)
 
         bbox = draw.textbbox((0,0), word, font=font)
         w = bbox[2] - bbox[0]
         pos = ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2)
 
-        draw.text((pos[0]+6, pos[1]+6), word, font=font, fill=(0,0,0,160))
+        draw.text((pos[0]+6, pos[1]+6), word, font=font, fill=(0,0,0))
         draw.text(pos, word, font=font, fill=color)
+
         return np.array(img)
 
     return VideoClip(make_frame, duration=duration)
@@ -224,12 +230,12 @@ async def run():
 
     topic = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents="Give ONE viral mystery topic"
+        contents=f"Give ONE viral mystery topic about {random.choice(TOPICS)}"
     ).text.strip()
 
     res = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents="Write a 50s thriller script. Start mid-danger.",
+        contents=f"Write a 50s thriller script about {topic}. Start mid-danger.",
         config={"response_mime_type":"application/json","response_schema":GENAI_SCHEMA}
     )
     data = json.loads(res.text)
