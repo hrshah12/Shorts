@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 from moviepy.editor import (
     ImageClip, AudioFileClip, VideoClip,
     concatenate_videoclips, CompositeVideoClip,
-    CompositeAudioClip
+    CompositeAudioClip, concatenate_audioclips
 )
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
@@ -19,7 +19,7 @@ BITRATE = "12M"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ======================================================
-# ENV KEYS
+# ENVIRONMENT KEYS
 # ======================================================
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
@@ -31,7 +31,7 @@ if not GEMINI_KEY:
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
 # ======================================================
-# CONTENT DOMAINS
+# CONTENT DOMAINS (LOCKED)
 # ======================================================
 TOPICS = [
     "deep space mysteries",
@@ -83,18 +83,15 @@ def generate_placeholder():
     path = os.path.join(BASE_DIR, "auto_fallback.jpg")
     img = Image.new("RGB", VIDEO_SIZE, (15, 15, 15))
     draw = ImageDraw.Draw(img)
-    draw.text(
-        (VIDEO_SIZE[0]//2 - 220, VIDEO_SIZE[1]//2),
-        "CONTENT LOADING",
-        fill=(180,180,180)
-    )
+    draw.text((VIDEO_SIZE[0]//2 - 220, VIDEO_SIZE[1]//2),
+              "CONTENT LOADING", fill=(180,180,180))
     img.save(path)
     return path
 
 def resolve_fallback_image():
     candidates = [
         os.path.join(BASE_DIR, "assets", "fallback.jpg"),
-        os.path.join(os.getcwd(), "assets", "fallback.jpg")
+        os.path.join(os.getcwd(), "assets", "fallback.jpg"),
     ]
     for p in candidates:
         if os.path.exists(p):
@@ -160,6 +157,21 @@ def fetch_image(query):
         return requests.get(url, timeout=10).content
 
     return FALLBACK_IMAGE
+
+# ======================================================
+# AUDIO SAFETY (CRITICAL FIX)
+# ======================================================
+def loop_audio_to_duration(audio, target_duration):
+    if audio.duration >= target_duration:
+        return audio.subclip(0, target_duration)
+
+    clips = []
+    t = 0.0
+    while t < target_duration:
+        clips.append(audio)
+        t += audio.duration
+
+    return concatenate_audioclips(clips).subclip(0, target_duration)
 
 # ======================================================
 # SSML VOICE
@@ -236,9 +248,8 @@ def subtitle_clip(text, duration):
         elif lw in KEYWORDS["yellow"]:
             color = (255,200,60,255)
 
-        bbox = draw.textbbox((0, 0), word, font=font)
+        bbox = draw.textbbox((0,0), word, font=font)
         w = bbox[2] - bbox[0]
-        h = bbox[3] - bbox[1]
 
         draw.text(
             ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2),
@@ -318,12 +329,21 @@ async def run():
     video = concatenate_videoclips(clips, method="compose")
 
     layers = [video.audio]
+
     if os.path.exists("background.mp3"):
-        layers.append(AudioFileClip("background.mp3").volumex(0.08).set_duration(video.duration))
-    if os.path.exists("heartbeat.mp3"):
-        layers.append(AudioFileClip("heartbeat.mp3").volumex(0.25).set_start(video.duration*0.7))
+        bg = loop_audio_to_duration(AudioFileClip("background.mp3").volumex(0.08), video.duration)
+        layers.append(bg)
+
     if os.path.exists("dark_drone.mp3"):
-        layers.append(AudioFileClip("dark_drone.mp3").volumex(0.2))
+        drone = loop_audio_to_duration(AudioFileClip("dark_drone.mp3").volumex(0.18), video.duration)
+        layers.append(drone)
+
+    if os.path.exists("heartbeat.mp3"):
+        hb = loop_audio_to_duration(
+            AudioFileClip("heartbeat.mp3").volumex(0.25),
+            video.duration * 0.3
+        ).set_start(video.duration * 0.7)
+        layers.append(hb)
 
     video = video.set_audio(CompositeAudioClip(layers))
 
@@ -333,7 +353,9 @@ async def run():
         fps=FPS,
         bitrate=BITRATE,
         codec="libx264",
-        audio_codec="aac"
+        audio_codec="aac",
+        threads=4,
+        preset="medium"
     )
 
     upload_video(
