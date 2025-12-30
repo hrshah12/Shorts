@@ -12,11 +12,12 @@ from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # ======================================================
-# GLOBAL SETTINGS
+# GLOBAL SETTINGS (SHORTS LOCK)
 # ======================================================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
 BITRATE = "10M"
+MAX_SHORT_DURATION = 58.0  # 🔒 HARD SHORTS LIMIT
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ======================================================
@@ -28,7 +29,7 @@ PIXABAY_KEY = os.getenv("PIXABAY_KEY")
 TOKEN_JSON = os.getenv("TOKEN_JSON")
 
 if not GEMINI_KEY or not TOKEN_JSON:
-    raise RuntimeError("❌ GEMINI_KEY or TOKEN_JSON missing")
+    raise RuntimeError("❌ Missing GEMINI_KEY or TOKEN_JSON")
 
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
@@ -45,8 +46,8 @@ TOPICS = [
 ]
 
 KEYWORDS = {
-    "red": {"alien","unknown","forbidden","death","void","danger","kill","ghost"},
-    "yellow": {"planet","engine","brain","ancient","secret","signal","discovery"}
+    "red": {"alien","unknown","death","void","danger","kill","ghost"},
+    "yellow": {"planet","engine","brain","ancient","secret","signal"}
 }
 
 GENAI_SCHEMA = {
@@ -177,7 +178,7 @@ def cinematic_image(raw):
     return proc_path
 
 # ======================================================
-# SUBTITLES (MoviePy 1.0.3 SAFE)
+# SUBTITLES
 # ======================================================
 def subtitle_clip(text, duration):
     words = text.split()
@@ -257,6 +258,10 @@ async def run():
 
     video = concatenate_videoclips(clips, method="compose")
 
+    # 🔒 HARD SHORTS TRIM
+    if video.duration > MAX_SHORT_DURATION:
+        video = video.subclip(0, MAX_SHORT_DURATION)
+
     layers = [video.audio]
     for name, vol in [("background.mp3",0.08),("dark_drone.mp3",0.15)]:
         p = os.path.join(BASE_DIR, name)
@@ -266,8 +271,10 @@ async def run():
     video = video.set_audio(CompositeAudioClip(layers))
 
     out = os.path.join(BASE_DIR, "shorts_final.mp4")
-    video.write_videofile(out, fps=FPS, bitrate=BITRATE,
-                          codec="libx264", audio_codec="aac")
+    video.write_videofile(
+        out, fps=FPS, bitrate=BITRATE,
+        codec="libx264", audio_codec="aac"
+    )
 
     creds = pickle.loads(base64.b64decode(TOKEN_JSON))
     youtube = build("youtube", "v3", credentials=creds)
@@ -277,7 +284,7 @@ async def run():
         body={
             "snippet":{
                 "title":"🚨 "+data["title"].upper(),
-                "description":data["description"]+"\n\n#shorts #mystery #science",
+                "description":data["description"]+"\n\n#shorts #Shorts #mystery",
                 "categoryId":"28"
             },
             "status":{"privacyStatus":"public","selfDeclaredMadeForKids":False}
@@ -285,7 +292,7 @@ async def run():
         media_body=MediaFileUpload(out, resumable=True)
     ).execute()
 
-    print("🚀 VIDEO RENDERED AND UPLOADED")
+    print("🚀 SHORTS VIDEO RENDERED AND UPLOADED")
 
 # ======================================================
 if __name__ == "__main__":
