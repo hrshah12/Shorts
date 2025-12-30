@@ -67,7 +67,17 @@ GENAI_SCHEMA = {
 # VOICE (SSML)
 # =========================
 async def generate_voice(text, out):
-    ssml = f"<speak>{text.replace('.', '.<break time=\"600ms\"/>')}</speak>"
+    paused_text = text.replace(
+        ".", 
+        '.<break time="600ms"/>'
+    )
+
+    ssml = f"""
+    <speak>
+    {paused_text}
+    </speak>
+    """
+
     voice = edge_tts.Communicate(
         ssml,
         voice="en-US-GuyNeural",
@@ -252,3 +262,4 @@ async def run():
 # =========================
 if __name__ == "__main__":
     asyncio.run(run())
+
