@@ -18,9 +18,6 @@ FPS = 30
 BITRATE = "12M"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# ======================================================
-# ENVIRONMENT KEYS
-# ======================================================
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY")
@@ -30,26 +27,17 @@ if not GEMINI_KEY:
 
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
-# ======================================================
-# CONTENT DOMAINS (LOCKED)
-# ======================================================
 TOPICS = [
-    "deep space mysteries",
-    "alien civilizations",
-    "hidden human history",
-    "how the human body works",
-    "engineering marvels humans built",
+    "deep space mysteries", "alien civilizations", "hidden human history",
+    "how the human body works", "engineering marvels humans built",
     "how animals survive daily life"
 ]
 
 KEYWORDS = {
-    "red": {"alien","unknown","forbidden","never","impossible","warning"},
-    "yellow": {"planet","engine","brain","signal","structure","survive"}
+    "red": {"alien","unknown","forbidden","never","impossible","warning","death","blood"},
+    "yellow": {"planet","engine","brain","signal","structure","survive","discovery","gold"}
 }
 
-# ======================================================
-# GEMINI SCHEMA
-# ======================================================
 GENAI_SCHEMA = {
     "type": "OBJECT",
     "properties": {
@@ -58,16 +46,12 @@ GENAI_SCHEMA = {
         "ticker_text": {"type": "STRING"},
         "scenes": {
             "type": "ARRAY",
-            "minItems": 6,
-            "maxItems": 8,
+            "minItems": 6, "maxItems": 8,
             "items": {
                 "type": "OBJECT",
                 "properties": {
                     "text": {"type": "STRING"},
-                    "search_queries": {
-                        "type": "ARRAY",
-                        "items": {"type": "STRING"}
-                    }
+                    "search_queries": {"type": "ARRAY", "items": {"type": "STRING"}}
                 },
                 "required": ["text","search_queries"]
             }
@@ -77,295 +61,158 @@ GENAI_SCHEMA = {
 }
 
 # ======================================================
-# FALLBACK IMAGE (SELF-HEALING)
+# ASSET HELPERS
 # ======================================================
 def generate_placeholder():
     path = os.path.join(BASE_DIR, "auto_fallback.jpg")
     img = Image.new("RGB", VIDEO_SIZE, (15, 15, 15))
-    draw = ImageDraw.Draw(img)
-    draw.text((VIDEO_SIZE[0]//2 - 220, VIDEO_SIZE[1]//2),
-              "CONTENT LOADING", fill=(180,180,180))
     img.save(path)
     return path
 
-def resolve_fallback_image():
-    candidates = [
-        os.path.join(BASE_DIR, "assets", "fallback.jpg"),
-        os.path.join(os.getcwd(), "assets", "fallback.jpg"),
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            print(f"✅ Using fallback image: {p}")
-            return p
-    print("⚠️ No fallback image found — auto generating")
-    return generate_placeholder()
-
-FALLBACK_IMAGE = resolve_fallback_image()
-
-# ======================================================
-# IMAGE PROVIDERS
-# ======================================================
-def pexels_search(query):
-    if not PEXELS_HEADERS:
-        return None
-    try:
-        r = requests.get(
-            "https://api.pexels.com/v1/search",
-            headers=PEXELS_HEADERS,
-            params={"query": query, "per_page": 1, "orientation": "portrait"},
-            timeout=10
-        )
-        if r.status_code == 200:
-            data = r.json()
-            if data.get("photos"):
-                return data["photos"][0]["src"]["large2x"]
-    except:
-        pass
-    return None
-
-def pixabay_search(query):
-    if not PIXABAY_KEY:
-        return None
-    try:
-        r = requests.get(
-            "https://pixabay.com/api/",
-            params={
-                "key": PIXABAY_KEY,
-                "q": query,
-                "image_type": "photo",
-                "orientation": "vertical",
-                "per_page": 3,
-                "safesearch": "true"
-            },
-            timeout=10
-        )
-        if r.status_code == 200:
-            data = r.json()
-            if data.get("hits"):
-                return data["hits"][0]["largeImageURL"]
-    except:
-        pass
-    return None
+FALLBACK_IMAGE = generate_placeholder()
 
 def fetch_image(query):
-    url = pexels_search(query)
-    if url:
-        return requests.get(url, timeout=10).content
+    # Try Pexels
+    try:
+        r = requests.get("https://api.pexels.com/v1/search", headers=PEXELS_HEADERS,
+                         params={"query": query, "per_page": 1, "orientation": "portrait"}, timeout=10)
+        if r.status_code == 200 and r.json().get("photos"):
+            return requests.get(r.json()["photos"][0]["src"]["large2x"]).content
+    except: pass
 
-    url = pixabay_search(query)
-    if url:
-        return requests.get(url, timeout=10).content
+    # Try Pixabay
+    try:
+        r = requests.get("https://pixabay.com/api/", params={"key": PIXABAY_KEY, "q": query,
+                         "image_type": "photo", "orientation": "vertical", "per_page": 3}, timeout=10)
+        if r.status_code == 200 and r.json().get("hits"):
+            return requests.get(r.json()["hits"][0]["largeImageURL"]).content
+    except: pass
 
-    return FALLBACK_IMAGE
+    return open(FALLBACK_IMAGE, 'rb').read()
 
-# ======================================================
-# AUDIO SAFETY (CRITICAL FIX)
-# ======================================================
 def loop_audio_to_duration(audio, target_duration):
-    if audio.duration >= target_duration:
-        return audio.subclip(0, target_duration)
+    if audio.duration >= target_duration: return audio.subclip(0, target_duration)
+    n_loops = int(np.ceil(target_duration / audio.duration))
+    return concatenate_audioclips([audio] * n_loops).subclip(0, target_duration)
 
-    clips = []
-    t = 0.0
-    while t < target_duration:
-        clips.append(audio)
-        t += audio.duration
-
-    return concatenate_audioclips(clips).subclip(0, target_duration)
-
-# ======================================================
-# SSML VOICE
-# ======================================================
 async def generate_voice(text, out):
-    paused = text.replace(".", '.<break time="600ms"/>')
-    ssml = f"<speak>{paused}</speak>"
-    voice = edge_tts.Communicate(
-        ssml,
-        voice="en-US-GuyNeural",
-        rate="+18%",
-        pitch="-6Hz"
-    )
-    await voice.save(out)
+    # SSML for dramatic tension
+    ssml = f"<speak><prosody rate='+15%' pitch='-5Hz'>{text.replace('.', '. <break time=\"700ms\"/>')}</prosody></speak>"
+    communicate = edge_tts.Communicate(text, "en-US-GuyNeural", rate="+18%")
+    await communicate.save(out)
 
 # ======================================================
-# IMAGE PROCESSING
+# VIDEO PROCESSING
 # ======================================================
-def cinematic_image(raw):
-    if isinstance(raw, str):
-        img = Image.open(raw).convert("RGB")
-    else:
-        with open("raw.png", "wb") as f:
-            f.write(raw)
-        img = Image.open("raw.png").convert("RGB")
-
+def cinematic_image(raw_data):
+    with open("raw.png", "wb") as f: f.write(raw_data)
+    img = Image.open("raw.png").convert("RGB")
+    
+    # Aspect Crop
     w, h = img.size
     target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
-
     if w/h > target:
-        nw = int(h * target)
-        img = img.crop(((w-nw)//2,0,(w+nw)//2,h))
+        nw = int(h * target); img = img.crop(((w-nw)//2,0,(w+nw)//2,h))
     else:
-        nh = int(w / target)
-        img = img.crop((0,(h-nh)//2,w,(h+nh)//2))
-
+        nh = int(w / target); img = img.crop((0,(h-nh)//2,w,(h+nh)//2))
+    
     img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
-    img = ImageEnhance.Brightness(img).enhance(0.95)
-    img = ImageEnhance.Contrast(img).enhance(1.6)
-    img = ImageEnhance.Color(img).enhance(0.65)
+    img = ImageEnhance.Contrast(img).enhance(1.4)
+    img = ImageEnhance.Color(img).enhance(0.7) # Muted colors
 
+    # Vignette
     vignette = Image.new("L", VIDEO_SIZE, 255)
-    d = ImageDraw.Draw(vignette)
-    d.ellipse([-300,-500,1380,2420], fill=0)
-    vignette = vignette.filter(ImageFilter.GaussianBlur(300))
-    img.paste((0,0,0),(0,0),vignette)
-
+    draw = ImageDraw.Draw(vignette)
+    draw.ellipse([-400,-600, VIDEO_SIZE[0]+400, VIDEO_SIZE[1]+600], fill=0)
+    vignette = vignette.filter(ImageFilter.GaussianBlur(250))
+    img.paste((0,0,0), (0,0), vignette)
+    
     img.save("processed.png")
     return "processed.png"
 
-# ======================================================
-# SUBTITLES (PILLOW 10 SAFE)
-# ======================================================
 def subtitle_clip(text, duration):
     words = text.split()
-
     def make_frame(t):
         img = Image.new("RGBA", VIDEO_SIZE, (0,0,0,0))
         draw = ImageDraw.Draw(img)
-        try:
-            font = ImageFont.truetype(
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 68
-            )
-        except:
-            font = ImageFont.load_default()
+        try: font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 75)
+        except: font = ImageFont.load_default()
 
         idx = min(int(t/duration * len(words)), len(words)-1)
-        word = words[idx]
-        lw = word.lower()
-
+        word = words[idx].upper()
+        
+        # Color Logic
         color = (255,255,255,255)
-        if lw in KEYWORDS["red"]:
-            color = (255,60,60,255)
-        elif lw in KEYWORDS["yellow"]:
-            color = (255,200,60,255)
+        if word.lower() in KEYWORDS["red"]: color = (255,50,50,255)
+        elif word.lower() in KEYWORDS["yellow"]: color = (255,220,0,255)
 
+        # Draw Shadow for Readability
         bbox = draw.textbbox((0,0), word, font=font)
-        w = bbox[2] - bbox[0]
-
-        draw.text(
-            ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2),
-            word,
-            font=font,
-            fill=color
-        )
+        w, h = bbox[2]-bbox[0], bbox[3]-bbox[1]
+        pos = ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2)
+        draw.text((pos[0]+4, pos[1]+4), word, font=font, fill=(0,0,0,180)) # Shadow
+        draw.text(pos, word, font=font, fill=color)
         return np.array(img)
 
-    return VideoClip(make_frame, duration=duration)
+    return VideoClip(make_frame, duration=duration).set_ismask(False)
 
 # ======================================================
-# YOUTUBE UPLOAD
-# ======================================================
-def upload_video(file, title, desc):
-    creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
-    yt = build("youtube","v3",credentials=creds)
-    yt.videos().insert(
-        part="snippet,status",
-        body={
-            "snippet":{"title":title,"description":desc,"categoryId":"28"},
-            "status":{"privacyStatus":"public","selfDeclaredMadeForKids":False}
-        },
-        media_body=MediaFileUpload(file,resumable=True)
-    ).execute()
-
-# ======================================================
-# MAIN PIPELINE
+# MAIN ENGINE
 # ======================================================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
-    domain = random.choice(TOPICS)
-
-    topic = client.models.generate_content(
-        model="gemini-2.0-flash",
-        contents=f"Give ONE viral short topic about {domain}"
-    ).text.strip()
-
-    prompt = f"""
-    Start mid-action.
-    No intro.
-    45–55 seconds.
-    End unresolved.
-    Topic: {topic}
-    """
+    topic = client.models.generate_content(model="gemini-2.0-flash", 
+            contents=f"Pick 1 terrifying unsolved mystery about {random.choice(TOPICS)}").text.strip()
 
     res = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=prompt,
+        contents=f"Write a 50sec viral thriller script about: {topic}. Start mid-danger.",
         config={"response_mime_type":"application/json","response_schema":GENAI_SCHEMA}
     )
-
     data = json.loads(res.text)
+    
     clips = []
-
     for i, scene in enumerate(data["scenes"]):
-        audio_file = f"voice_{i}.mp3"
+        audio_file = f"v_{i}.mp3"
         await generate_voice(scene["text"], audio_file)
         audio = AudioFileClip(audio_file)
 
-        refined = client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=f"Cinematic stock footage search for: {scene['search_queries'][0]}"
-        ).text.strip()
-
-        raw = fetch_image(refined + " dark cinematic dramatic")
-        processed = cinematic_image(raw)
-
-        z1, z2 = random.uniform(1,1.03), random.uniform(1.04,1.07)
-        base = ImageClip(processed).set_duration(audio.duration)
-        base = base.resize(lambda t: z1 + (z2-z1)*(t/audio.duration))
-
+        # Image Logic
+        raw = fetch_image(scene['search_queries'][0] + " dark cinematic mystery")
+        proc = cinematic_image(raw)
+        
+        # Base Image Clip with Ken Burns Zoom
+        z1, z2 = random.uniform(1,1.02), random.uniform(1.05,1.08)
+        base = ImageClip(proc).set_duration(audio.duration).resize(lambda t: z1 + (z2-z1)*(t/audio.duration))
+        
+        # CRITICAL FIX: Ensure the base clip is converted to RGBA to match subtitles
+        base = base.set_make_frame(lambda t: np.dstack([base.get_frame(t), np.full(VIDEO_SIZE[::-1], 255, dtype='uint8')]))
+        
         subs = subtitle_clip(scene["text"], audio.duration)
-        clip = CompositeVideoClip([base, subs]).set_audio(audio)
-        clips.append(clip)
+        
+        # Merge Subtitles and Fade for Smoothness
+        scene_clip = CompositeVideoClip([base, subs]).set_audio(audio).crossfadein(0.5)
+        clips.append(scene_clip)
 
-    video = concatenate_videoclips(clips, method="compose")
+    final_video = concatenate_videoclips(clips, method="compose")
 
-    layers = [video.audio]
-
-    if os.path.exists("background.mp3"):
-        bg = loop_audio_to_duration(AudioFileClip("background.mp3").volumex(0.08), video.duration)
-        layers.append(bg)
-
-    if os.path.exists("dark_drone.mp3"):
-        drone = loop_audio_to_duration(AudioFileClip("dark_drone.mp3").volumex(0.18), video.duration)
-        layers.append(drone)
-
+    # Audio Mastering
+    audio_layers = [final_video.audio]
+    for bg_file, vol in [("background.mp3", 0.1), ("dark_drone.mp3", 0.2)]:
+        if os.path.exists(bg_file):
+            audio_layers.append(loop_audio_to_duration(AudioFileClip(bg_file).volumex(vol), final_video.duration))
+    
     if os.path.exists("heartbeat.mp3"):
-        hb = loop_audio_to_duration(
-            AudioFileClip("heartbeat.mp3").volumex(0.25),
-            video.duration * 0.3
-        ).set_start(video.duration * 0.7)
-        layers.append(hb)
+        hb = loop_audio_to_duration(AudioFileClip("heartbeat.mp3").volumex(0.3), final_video.duration*0.4).set_start(final_video.duration*0.6)
+        audio_layers.append(hb)
 
-    video = video.set_audio(CompositeAudioClip(layers))
+    final_video = final_video.set_audio(CompositeAudioClip(audio_layers))
+    
+    out = "master_output.mp4"
+    final_video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
+    
+    # Upload Logic Placeholder
+    print(f"✅ Video Ready: {data['title']}")
 
-    out = "shorts_final.mp4"
-    video.write_videofile(
-        out,
-        fps=FPS,
-        bitrate=BITRATE,
-        codec="libx264",
-        audio_codec="aac",
-        threads=4,
-        preset="medium"
-    )
-
-    upload_video(
-        out,
-        f"🚨 {data['title'].upper()}",
-        data["description"] + "\n#shorts #science #space"
-    )
-
-# ======================================================
-# ENTRY
-# ======================================================
 if __name__ == "__main__":
     asyncio.run(run())
