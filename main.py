@@ -1,4 +1,5 @@
 import os, json, asyncio, random, requests, numpy as np
+import base64, pickle
 from google import genai
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 from moviepy.editor import (
@@ -6,6 +7,8 @@ from moviepy.editor import (
     concatenate_videoclips, CompositeVideoClip,
     CompositeAudioClip, concatenate_audioclips
 )
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # ======================================================
@@ -22,9 +25,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY")
+TOKEN_JSON = os.getenv("TOKEN_JSON")
 
 if not GEMINI_KEY:
     raise RuntimeError("❌ GEMINI_KEY missing")
+if not TOKEN_JSON:
+    raise RuntimeError("❌ TOKEN_JSON missing")
 
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
@@ -132,7 +138,7 @@ def loop_audio_to_duration(audio, target_duration):
     return concatenate_audioclips([audio] * loops).subclip(0, target_duration)
 
 # ======================================================
-# SSML VOICE (SAFE)
+# SSML VOICE
 # ======================================================
 async def generate_voice(text, out):
     break_tag = '<break time="650ms"/>'
@@ -184,13 +190,12 @@ def cinematic_image(raw):
     return "processed.png"
 
 # ======================================================
-# SUBTITLES (RGB ONLY — NO ALPHA)
+# SUBTITLES (RGB SAFE)
 # ======================================================
 def subtitle_clip(text, duration):
     words = text.split()
 
     def make_frame(t):
-        # RGB frame (3 channels ONLY)
         img = Image.new("RGB", VIDEO_SIZE, (0, 0, 0))
         draw = ImageDraw.Draw(img)
 
@@ -221,6 +226,31 @@ def subtitle_clip(text, duration):
         return np.array(img)
 
     return VideoClip(make_frame, duration=duration)
+
+# ======================================================
+# YOUTUBE UPLOAD
+# ======================================================
+def upload_to_youtube(video_path, title, description):
+    creds = pickle.loads(base64.b64decode(TOKEN_JSON))
+    youtube = build("youtube", "v3", credentials=creds)
+
+    request = youtube.videos().insert(
+        part="snippet,status",
+        body={
+            "snippet": {
+                "title": title[:100],
+                "description": description,
+                "categoryId": "28"
+            },
+            "status": {
+                "privacyStatus": "public",
+                "selfDeclaredMadeForKids": False
+            }
+        },
+        media_body=MediaFileUpload(video_path, resumable=True)
+    )
+
+    request.execute()
 
 # ======================================================
 # MAIN PIPELINE
@@ -280,7 +310,13 @@ async def run():
         audio_codec="aac"
     )
 
-    print("✅ Video complete")
+    upload_to_youtube(
+        out,
+        f"🚨 {data['title'].upper()}",
+        data["description"] + "\n\n#shorts #science #space #mystery"
+    )
+
+    print("🚀 Video rendered AND uploaded successfully")
 
 # ======================================================
 # ENTRY
