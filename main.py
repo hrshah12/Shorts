@@ -16,11 +16,10 @@ import edge_tts
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
 BITRATE = "12M"
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ======================================================
-# ENVIRONMENT KEYS
+# ENV KEYS
 # ======================================================
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
@@ -32,7 +31,7 @@ if not GEMINI_KEY:
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
 # ======================================================
-# CONTENT DOMAINS (LOCKED)
+# CONTENT DOMAINS
 # ======================================================
 TOPICS = [
     "deep space mysteries",
@@ -80,15 +79,9 @@ GENAI_SCHEMA = {
 # ======================================================
 # FALLBACK IMAGE (SELF-HEALING)
 # ======================================================
-POSSIBLE_FALLBACK_PATHS = [
-    os.path.join(BASE_DIR, "assets", "fallback.jpg"),
-    os.path.join(BASE_DIR, "Shorts", "assets", "fallback.jpg"),
-    os.path.join(os.getcwd(), "assets", "fallback.jpg"),
-]
-
 def generate_placeholder():
     path = os.path.join(BASE_DIR, "auto_fallback.jpg")
-    img = Image.new("RGB", VIDEO_SIZE, (12, 12, 12))
+    img = Image.new("RGB", VIDEO_SIZE, (15, 15, 15))
     draw = ImageDraw.Draw(img)
     draw.text(
         (VIDEO_SIZE[0]//2 - 220, VIDEO_SIZE[1]//2),
@@ -99,7 +92,11 @@ def generate_placeholder():
     return path
 
 def resolve_fallback_image():
-    for p in POSSIBLE_FALLBACK_PATHS:
+    candidates = [
+        os.path.join(BASE_DIR, "assets", "fallback.jpg"),
+        os.path.join(os.getcwd(), "assets", "fallback.jpg")
+    ]
+    for p in candidates:
         if os.path.exists(p):
             print(f"✅ Using fallback image: {p}")
             return p
@@ -109,7 +106,7 @@ def resolve_fallback_image():
 FALLBACK_IMAGE = resolve_fallback_image()
 
 # ======================================================
-# SAFE IMAGE PROVIDERS
+# IMAGE PROVIDERS
 # ======================================================
 def pexels_search(query):
     if not PEXELS_HEADERS:
@@ -214,7 +211,7 @@ def cinematic_image(raw):
     return "processed.png"
 
 # ======================================================
-# SUBTITLES
+# SUBTITLES (PILLOW 10 SAFE)
 # ======================================================
 def subtitle_clip(text, duration):
     words = text.split()
@@ -239,7 +236,10 @@ def subtitle_clip(text, duration):
         elif lw in KEYWORDS["yellow"]:
             color = (255,200,60,255)
 
-        w,h = draw.textsize(word, font)
+        bbox = draw.textbbox((0, 0), word, font=font)
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
+
         draw.text(
             ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2),
             word,
@@ -266,7 +266,7 @@ def upload_video(file, title, desc):
     ).execute()
 
 # ======================================================
-# MAIN PIPELINE (BULLETPROOF)
+# MAIN PIPELINE
 # ======================================================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
@@ -328,7 +328,13 @@ async def run():
     video = video.set_audio(CompositeAudioClip(layers))
 
     out = "shorts_final.mp4"
-    video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
+    video.write_videofile(
+        out,
+        fps=FPS,
+        bitrate=BITRATE,
+        codec="libx264",
+        audio_codec="aac"
+    )
 
     upload_video(
         out,
