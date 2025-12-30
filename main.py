@@ -11,15 +11,26 @@ from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # =========================
-# CONSTANTS (SHORTS ONLY)
+# GLOBAL SETTINGS (SHORTS ONLY)
 # =========================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
 BITRATE = "12M"
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
-PEXELS_HEADERS = {"Authorization": os.getenv("PEXELS_KEY")}
+PEXELS_KEY = os.getenv("PEXELS_KEY")
 
+if not GEMINI_KEY:
+    raise RuntimeError("❌ GEMINI_KEY missing")
+
+if not PEXELS_KEY:
+    raise RuntimeError("❌ PEXELS_KEY missing")
+
+PEXELS_HEADERS = {"Authorization": PEXELS_KEY}
+
+# =========================
+# FIXED TOPIC DOMAINS (YOUR CHOICE)
+# =========================
 TOPICS = [
     "deep space mysteries",
     "alien civilizations and UFO encounters",
@@ -30,12 +41,12 @@ TOPICS = [
 ]
 
 KEYWORDS = {
-    "red": ["death", "unknown", "alien", "warning", "impossible", "never", "forbidden"],
-    "yellow": ["engine", "brain", "planet", "signal", "structure", "survive"]
+    "red": {"death","alien","unknown","forbidden","impossible","never","warning"},
+    "yellow": {"planet","engine","brain","structure","signal","survive"}
 }
 
 # =========================
-# SCHEMA
+# GEMINI SCHEMA
 # =========================
 GENAI_SCHEMA = {
     "type": "OBJECT",
@@ -60,23 +71,50 @@ GENAI_SCHEMA = {
             }
         }
     },
-    "required": ["title", "description", "ticker_text", "scenes"]
+    "required": ["title","description","ticker_text","scenes"]
 }
 
 # =========================
-# VOICE (SSML)
+# SAFE PEXELS WRAPPER (CRASH-PROOF)
+# =========================
+def safe_pexels_search(query):
+    try:
+        resp = requests.get(
+            "https://api.pexels.com/v1/search",
+            headers=PEXELS_HEADERS,
+            params={
+                "query": query,
+                "per_page": 1,
+                "orientation": "portrait"
+            },
+            timeout=10
+        )
+
+        if resp.status_code != 200:
+            print(f"⚠️ Pexels HTTP {resp.status_code}")
+            return None
+
+        if not resp.text.strip():
+            print("⚠️ Empty Pexels response")
+            return None
+
+        data = resp.json()
+        if not data.get("photos"):
+            print("⚠️ No photos:", query)
+            return None
+
+        return data["photos"][0]["src"]["large2x"]
+
+    except Exception as e:
+        print("❌ Pexels error:", e)
+        return None
+
+# =========================
+# SSML VOICE (BUG FIXED)
 # =========================
 async def generate_voice(text, out):
-    paused_text = text.replace(
-        ".", 
-        '.<break time="600ms"/>'
-    )
-
-    ssml = f"""
-    <speak>
-    {paused_text}
-    </speak>
-    """
+    paused = text.replace(".", '.<break time="600ms"/>')
+    ssml = f"<speak>{paused}</speak>"
 
     voice = edge_tts.Communicate(
         ssml,
@@ -87,21 +125,22 @@ async def generate_voice(text, out):
     await voice.save(out)
 
 # =========================
-# IMAGE PIPELINE
+# CINEMATIC IMAGE PIPELINE
 # =========================
 def cinematic_image(raw):
     with open("raw.png", "wb") as f:
         f.write(raw)
-    img = Image.open("raw.png").convert("RGB")
 
+    img = Image.open("raw.png").convert("RGB")
     w, h = img.size
     target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
+
     if w / h > target:
         nw = int(h * target)
-        img = img.crop(((w - nw)//2, 0, (w + nw)//2, h))
+        img = img.crop(((w-nw)//2,0,(w+nw)//2,h))
     else:
         nh = int(w / target)
-        img = img.crop((0, (h - nh)//2, w, (h + nh)//2))
+        img = img.crop((0,(h-nh)//2,w,(h+nh)//2))
 
     img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
     img = ImageEnhance.Brightness(img).enhance(0.95)
@@ -110,9 +149,9 @@ def cinematic_image(raw):
 
     vignette = Image.new("L", VIDEO_SIZE, 255)
     d = ImageDraw.Draw(vignette)
-    d.ellipse([-300, -500, 1380, 2420], fill=0)
+    d.ellipse([-300,-500,1380,2420], fill=0)
     vignette = vignette.filter(ImageFilter.GaussianBlur(300))
-    img.paste((0, 0, 0), (0, 0), vignette)
+    img.paste((0,0,0),(0,0),vignette)
 
     img.save("processed.png")
     return "processed.png"
@@ -122,6 +161,7 @@ def cinematic_image(raw):
 # =========================
 def subtitle_clip(text, duration):
     words = text.split()
+
     def make_frame(t):
         img = Image.new("RGBA", VIDEO_SIZE, (0,0,0,0))
         draw = ImageDraw.Draw(img)
@@ -132,16 +172,17 @@ def subtitle_clip(text, duration):
         except:
             font = ImageFont.load_default()
 
-        idx = min(int(t / duration * len(words)), len(words)-1)
-        word = words[idx].lower()
+        idx = min(int(t/duration * len(words)), len(words)-1)
+        word = words[idx]
+        lw = word.lower()
 
         color = (255,255,255,255)
-        if word in KEYWORDS["red"]:
+        if lw in KEYWORDS["red"]:
             color = (255,60,60,255)
-        elif word in KEYWORDS["yellow"]:
+        elif lw in KEYWORDS["yellow"]:
             color = (255,200,60,255)
 
-        w, h = draw.textsize(word, font)
+        w,h = draw.textsize(word, font)
         draw.text(
             ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2),
             word,
@@ -153,30 +194,22 @@ def subtitle_clip(text, duration):
     return VideoClip(make_frame, duration=duration)
 
 # =========================
-# GLITCH TRANSITION
+# YOUTUBE UPLOAD
 # =========================
-def glitch_clip():
-    if not os.path.exists("glitch.mp3"):
-        return None
-    return AudioFileClip("glitch.mp3").volumex(0.5)
-
-# =========================
-# UPLOAD
-# =========================
-def upload(file, title, desc):
+def upload_video(file, title, desc):
     creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
-    yt = build("youtube", "v3", credentials=creds)
+    yt = build("youtube","v3",credentials=creds)
     yt.videos().insert(
         part="snippet,status",
         body={
-            "snippet": {"title": title, "description": desc, "categoryId": "28"},
-            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+            "snippet":{"title":title,"description":desc,"categoryId":"28"},
+            "status":{"privacyStatus":"public","selfDeclaredMadeForKids":False}
         },
-        media_body=MediaFileUpload(file, resumable=True)
+        media_body=MediaFileUpload(file,resumable=True)
     ).execute()
 
 # =========================
-# MAIN FACTORY
+# MAIN SHORTS FACTORY
 # =========================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
@@ -184,7 +217,7 @@ async def run():
 
     topic = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=f"Give ONE terrifying short-form topic about {domain}"
+        contents=f"Give ONE viral terrifying short topic about {domain}"
     ).text.strip()
 
     prompt = f"""
@@ -200,31 +233,26 @@ async def run():
         contents=prompt,
         config={"response_mime_type":"application/json","response_schema":GENAI_SCHEMA}
     )
-    data = json.loads(res.text)
 
+    data = json.loads(res.text)
     clips = []
-    total_duration = 0
 
     for i, scene in enumerate(data["scenes"]):
-        audio_file = f"v{i}.mp3"
+        audio_file = f"voice_{i}.mp3"
         await generate_voice(scene["text"], audio_file)
         audio = AudioFileClip(audio_file)
-        total_duration += audio.duration
 
         refined = client.models.generate_content(
             model="gemini-2.0-flash",
             contents=f"Cinematic stock footage search for: {scene['search_queries'][0]}"
         ).text.strip()
 
-        r = requests.get(
-            f"https://api.pexels.com/v1/search?query={refined} dark cinematic&per_page=1",
-            headers=PEXELS_HEADERS
-        ).json()
-
-        if not r.get("photos"):
+        img_url = safe_pexels_search(f"{refined} dark cinematic dramatic")
+        if not img_url:
+            print("⏭️ Scene skipped (no image)")
             continue
 
-        img = requests.get(r["photos"][0]["src"]["large2x"]).content
+        img = requests.get(img_url, timeout=10).content
         processed = cinematic_image(img)
 
         z1, z2 = random.uniform(1,1.03), random.uniform(1.04,1.07)
@@ -235,23 +263,25 @@ async def run():
         clip = CompositeVideoClip([base, subs]).set_audio(audio)
         clips.append(clip)
 
+    if not clips:
+        raise RuntimeError("❌ No scenes rendered")
+
     video = concatenate_videoclips(clips, method="compose")
 
     layers = [video.audio]
     if os.path.exists("background.mp3"):
         layers.append(AudioFileClip("background.mp3").volumex(0.08).set_duration(video.duration))
     if os.path.exists("heartbeat.mp3"):
-        hb = AudioFileClip("heartbeat.mp3").volumex(0.25)
-        layers.append(hb.set_start(video.duration*0.7))
+        layers.append(AudioFileClip("heartbeat.mp3").volumex(0.25).set_start(video.duration*0.7))
     if os.path.exists("dark_drone.mp3"):
         layers.append(AudioFileClip("dark_drone.mp3").volumex(0.2))
 
     video = video.set_audio(CompositeAudioClip(layers))
 
-    out = "shorts_v2.mp4"
+    out = "shorts_final.mp4"
     video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
 
-    upload(
+    upload_video(
         out,
         f"🚨 {data['title'].upper()}",
         data["description"] + "\n#shorts #science #space #history"
@@ -262,4 +292,3 @@ async def run():
 # =========================
 if __name__ == "__main__":
     asyncio.run(run())
-
