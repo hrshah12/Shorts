@@ -1,4 +1,4 @@
-import os, json, asyncio, random, base64, pickle, requests, numpy as np
+import os, json, asyncio, random, base64, pickle, requests, time, numpy as np
 from google import genai
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 from moviepy.editor import (
@@ -11,7 +11,7 @@ from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # =========================
-# GLOBAL SETTINGS (SHORTS ONLY)
+# GLOBAL SETTINGS
 # =========================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
@@ -19,17 +19,17 @@ BITRATE = "12M"
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
+PIXABAY_KEY = os.getenv("PIXABAY_KEY")
 
 if not GEMINI_KEY:
     raise RuntimeError("❌ GEMINI_KEY missing")
 
-if not PEXELS_KEY:
-    raise RuntimeError("❌ PEXELS_KEY missing")
+FALLBACK_IMAGE = "assets/fallback.jpg"
 
-PEXELS_HEADERS = {"Authorization": PEXELS_KEY}
+PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
 # =========================
-# FIXED TOPIC DOMAINS (YOUR CHOICE)
+# CONTENT DOMAINS (LOCKED)
 # =========================
 TOPICS = [
     "deep space mysteries",
@@ -41,8 +41,8 @@ TOPICS = [
 ]
 
 KEYWORDS = {
-    "red": {"death","alien","unknown","forbidden","impossible","never","warning"},
-    "yellow": {"planet","engine","brain","structure","signal","survive"}
+    "red": {"alien","unknown","forbidden","never","impossible","warning"},
+    "yellow": {"planet","engine","brain","signal","structure","survive"}
 }
 
 # =========================
@@ -67,7 +67,7 @@ GENAI_SCHEMA = {
                         "items": {"type": "STRING"}
                     }
                 },
-                "required": ["text", "search_queries"]
+                "required": ["text","search_queries"]
             }
         }
     },
@@ -75,42 +75,92 @@ GENAI_SCHEMA = {
 }
 
 # =========================
-# SAFE PEXELS WRAPPER (CRASH-PROOF)
+# SAFE PEXELS SEARCH
 # =========================
-def safe_pexels_search(query):
+def pexels_search(query, retries=2):
+    if not PEXELS_HEADERS:
+        return None
+
+    for attempt in range(retries):
+        try:
+            r = requests.get(
+                "https://api.pexels.com/v1/search",
+                headers=PEXELS_HEADERS,
+                params={
+                    "query": query,
+                    "per_page": 1,
+                    "orientation": "portrait"
+                },
+                timeout=10
+            )
+
+            if r.status_code != 200:
+                print(f"⚠️ Pexels HTTP {r.status_code}")
+                time.sleep(2)
+                continue
+
+            data = r.json()
+            if data.get("photos"):
+                return data["photos"][0]["src"]["large2x"]
+
+        except Exception as e:
+            print("❌ Pexels error:", e)
+            time.sleep(2)
+
+    return None
+
+# =========================
+# SAFE PIXABAY SEARCH (BACKUP)
+# =========================
+def pixabay_search(query):
+    if not PIXABAY_KEY:
+        return None
+
     try:
-        resp = requests.get(
-            "https://api.pexels.com/v1/search",
-            headers=PEXELS_HEADERS,
+        r = requests.get(
+            "https://pixabay.com/api/",
             params={
-                "query": query,
-                "per_page": 1,
-                "orientation": "portrait"
+                "key": PIXABAY_KEY,
+                "q": query,
+                "image_type": "photo",
+                "orientation": "vertical",
+                "per_page": 3,
+                "safesearch": "true"
             },
             timeout=10
         )
 
-        if resp.status_code != 200:
-            print(f"⚠️ Pexels HTTP {resp.status_code}")
+        if r.status_code != 200:
+            print(f"⚠️ Pixabay HTTP {r.status_code}")
             return None
 
-        if not resp.text.strip():
-            print("⚠️ Empty Pexels response")
-            return None
-
-        data = resp.json()
-        if not data.get("photos"):
-            print("⚠️ No photos:", query)
-            return None
-
-        return data["photos"][0]["src"]["large2x"]
+        data = r.json()
+        if data.get("hits"):
+            return data["hits"][0]["largeImageURL"]
 
     except Exception as e:
-        print("❌ Pexels error:", e)
-        return None
+        print("❌ Pixabay error:", e)
+
+    return None
 
 # =========================
-# SSML VOICE (BUG FIXED)
+# IMAGE FETCH PIPELINE
+# =========================
+def fetch_image(query):
+    url = pexels_search(query)
+    if url:
+        return requests.get(url, timeout=10).content
+
+    print("🔁 Switching to Pixabay")
+    url = pixabay_search(query)
+    if url:
+        return requests.get(url, timeout=10).content
+
+    print("🟡 Using local fallback image")
+    return FALLBACK_IMAGE
+
+# =========================
+# SSML VOICE
 # =========================
 async def generate_voice(text, out):
     paused = text.replace(".", '.<break time="600ms"/>')
@@ -125,13 +175,16 @@ async def generate_voice(text, out):
     await voice.save(out)
 
 # =========================
-# CINEMATIC IMAGE PIPELINE
+# CINEMATIC IMAGE PROCESSING
 # =========================
 def cinematic_image(raw):
-    with open("raw.png", "wb") as f:
-        f.write(raw)
+    if isinstance(raw, str):
+        img = Image.open(raw).convert("RGB")
+    else:
+        with open("raw.png", "wb") as f:
+            f.write(raw)
+        img = Image.open("raw.png").convert("RGB")
 
-    img = Image.open("raw.png").convert("RGB")
     w, h = img.size
     target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
 
@@ -157,7 +210,7 @@ def cinematic_image(raw):
     return "processed.png"
 
 # =========================
-# SMART SUBTITLES
+# SUBTITLES
 # =========================
 def subtitle_clip(text, duration):
     words = text.split()
@@ -209,7 +262,7 @@ def upload_video(file, title, desc):
     ).execute()
 
 # =========================
-# MAIN SHORTS FACTORY
+# MAIN PIPELINE (BULLETPROOF)
 # =========================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
@@ -217,13 +270,14 @@ async def run():
 
     topic = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=f"Give ONE viral terrifying short topic about {domain}"
+        contents=f"Give ONE viral short topic about {domain}"
     ).text.strip()
 
     prompt = f"""
     Start in the middle of danger.
-    No intro. Short sentences.
-    45–55 seconds total.
+    No intro.
+    Short sentences.
+    45–55 seconds.
     End unresolved.
     Topic: {topic}
     """
@@ -247,13 +301,8 @@ async def run():
             contents=f"Cinematic stock footage search for: {scene['search_queries'][0]}"
         ).text.strip()
 
-        img_url = safe_pexels_search(f"{refined} dark cinematic dramatic")
-        if not img_url:
-            print("⏭️ Scene skipped (no image)")
-            continue
-
-        img = requests.get(img_url, timeout=10).content
-        processed = cinematic_image(img)
+        raw_img = fetch_image(refined + " dark cinematic dramatic")
+        processed = cinematic_image(raw_img)
 
         z1, z2 = random.uniform(1,1.03), random.uniform(1.04,1.07)
         base = ImageClip(processed).set_duration(audio.duration)
@@ -262,9 +311,6 @@ async def run():
         subs = subtitle_clip(scene["text"], audio.duration)
         clip = CompositeVideoClip([base, subs]).set_audio(audio)
         clips.append(clip)
-
-    if not clips:
-        raise RuntimeError("❌ No scenes rendered")
 
     video = concatenate_videoclips(clips, method="compose")
 
@@ -279,12 +325,18 @@ async def run():
     video = video.set_audio(CompositeAudioClip(layers))
 
     out = "shorts_final.mp4"
-    video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
+    video.write_videofile(
+        out,
+        fps=FPS,
+        bitrate=BITRATE,
+        codec="libx264",
+        audio_codec="aac"
+    )
 
     upload_video(
         out,
         f"🚨 {data['title'].upper()}",
-        data["description"] + "\n#shorts #science #space #history"
+        data["description"] + "\n#shorts #science #space"
     )
 
 # =========================
