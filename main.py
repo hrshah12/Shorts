@@ -34,8 +34,8 @@ TOPICS = [
 ]
 
 KEYWORDS = {
-    "red": {"alien","unknown","forbidden","never","impossible","warning","death","blood"},
-    "yellow": {"planet","engine","brain","signal","structure","survive","discovery","gold"}
+    "red": {"alien","unknown","forbidden","never","impossible","warning","death","blood","kill"},
+    "yellow": {"planet","engine","brain","signal","structure","survive","discovery","gold","ancient"}
 }
 
 GENAI_SCHEMA = {
@@ -72,7 +72,6 @@ def generate_placeholder():
 FALLBACK_IMAGE = generate_placeholder()
 
 def fetch_image(query):
-    # Try Pexels
     try:
         r = requests.get("https://api.pexels.com/v1/search", headers=PEXELS_HEADERS,
                          params={"query": query, "per_page": 1, "orientation": "portrait"}, timeout=10)
@@ -80,7 +79,6 @@ def fetch_image(query):
             return requests.get(r.json()["photos"][0]["src"]["large2x"]).content
     except: pass
 
-    # Try Pixabay
     try:
         r = requests.get("https://pixabay.com/api/", params={"key": PIXABAY_KEY, "q": query,
                          "image_type": "photo", "orientation": "vertical", "per_page": 3}, timeout=10)
@@ -96,8 +94,11 @@ def loop_audio_to_duration(audio, target_duration):
     return concatenate_audioclips([audio] * n_loops).subclip(0, target_duration)
 
 async def generate_voice(text, out):
-    # SSML for dramatic tension
-    ssml = f"<speak><prosody rate='+15%' pitch='-5Hz'>{text.replace('.', '. <break time=\"700ms\"/>')}</prosody></speak>"
+    # FIXED: Backslash logic moved outside the f-string to avoid SyntaxError
+    pause_tag = '<break time="700ms"/>'
+    processed_text = text.replace('.', f'. {pause_tag}')
+    ssml = f"<speak><prosody rate='+15%' pitch='-5Hz'>{processed_text}</prosody></speak>"
+    
     communicate = edge_tts.Communicate(text, "en-US-GuyNeural", rate="+18%")
     await communicate.save(out)
 
@@ -108,7 +109,6 @@ def cinematic_image(raw_data):
     with open("raw.png", "wb") as f: f.write(raw_data)
     img = Image.open("raw.png").convert("RGB")
     
-    # Aspect Crop
     w, h = img.size
     target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
     if w/h > target:
@@ -118,9 +118,8 @@ def cinematic_image(raw_data):
     
     img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
     img = ImageEnhance.Contrast(img).enhance(1.4)
-    img = ImageEnhance.Color(img).enhance(0.7) # Muted colors
+    img = ImageEnhance.Color(img).enhance(0.7)
 
-    # Vignette
     vignette = Image.new("L", VIDEO_SIZE, 255)
     draw = ImageDraw.Draw(vignette)
     draw.ellipse([-400,-600, VIDEO_SIZE[0]+400, VIDEO_SIZE[1]+600], fill=0)
@@ -133,24 +132,25 @@ def cinematic_image(raw_data):
 def subtitle_clip(text, duration):
     words = text.split()
     def make_frame(t):
+        # Using RGBA for the subtitle layer
         img = Image.new("RGBA", VIDEO_SIZE, (0,0,0,0))
         draw = ImageDraw.Draw(img)
-        try: font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 75)
+        try: font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 80)
         except: font = ImageFont.load_default()
 
         idx = min(int(t/duration * len(words)), len(words)-1)
         word = words[idx].upper()
         
-        # Color Logic
         color = (255,255,255,255)
         if word.lower() in KEYWORDS["red"]: color = (255,50,50,255)
         elif word.lower() in KEYWORDS["yellow"]: color = (255,220,0,255)
 
-        # Draw Shadow for Readability
         bbox = draw.textbbox((0,0), word, font=font)
         w, h = bbox[2]-bbox[0], bbox[3]-bbox[1]
         pos = ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2)
-        draw.text((pos[0]+4, pos[1]+4), word, font=font, fill=(0,0,0,180)) # Shadow
+        
+        # Shadow for pop
+        draw.text((pos[0]+5, pos[1]+5), word, font=font, fill=(0,0,0,150))
         draw.text(pos, word, font=font, fill=color)
         return np.array(img)
 
@@ -161,12 +161,15 @@ def subtitle_clip(text, duration):
 # ======================================================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
-    topic = client.models.generate_content(model="gemini-2.0-flash", 
-            contents=f"Pick 1 terrifying unsolved mystery about {random.choice(TOPICS)}").text.strip()
+    domain = random.choice(TOPICS)
+    
+    topic_call = client.models.generate_content(model="gemini-2.0-flash", 
+                 contents=f"Generate a terrifying, viral mystery topic for {domain}. Name only.")
+    topic = topic_call.text.strip()
 
     res = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=f"Write a 50sec viral thriller script about: {topic}. Start mid-danger.",
+        contents=f"Write a 50sec viral thriller script about: {topic}. Start mid-danger. Use punchy sentences.",
         config={"response_mime_type":"application/json","response_schema":GENAI_SCHEMA}
     )
     data = json.loads(res.text)
@@ -177,42 +180,38 @@ async def run():
         await generate_voice(scene["text"], audio_file)
         audio = AudioFileClip(audio_file)
 
-        # Image Logic
         raw = fetch_image(scene['search_queries'][0] + " dark cinematic mystery")
         proc = cinematic_image(raw)
         
-        # Base Image Clip with Ken Burns Zoom
-        z1, z2 = random.uniform(1,1.02), random.uniform(1.05,1.08)
-        base = ImageClip(proc).set_duration(audio.duration).resize(lambda t: z1 + (z2-z1)*(t/audio.duration))
-        
-        # CRITICAL FIX: Ensure the base clip is converted to RGBA to match subtitles
-        base = base.set_make_frame(lambda t: np.dstack([base.get_frame(t), np.full(VIDEO_SIZE[::-1], 255, dtype='uint8')]))
+        z1, z2 = random.uniform(1, 1.02), random.uniform(1.05, 1.09)
+        # FIXED: convert_rgb() ensures background is compatible with alpha subtitles
+        base = ImageClip(proc).set_duration(audio.duration).resize(lambda t: z1 + (z2-z1)*(t/audio.duration)).convert_rgb()
         
         subs = subtitle_clip(scene["text"], audio.duration)
         
-        # Merge Subtitles and Fade for Smoothness
-        scene_clip = CompositeVideoClip([base, subs]).set_audio(audio).crossfadein(0.5)
+        # Crossfade added for pro transition
+        scene_clip = CompositeVideoClip([base, subs]).set_audio(audio).crossfadein(0.4)
         clips.append(scene_clip)
 
     final_video = concatenate_videoclips(clips, method="compose")
 
     # Audio Mastering
     audio_layers = [final_video.audio]
-    for bg_file, vol in [("background.mp3", 0.1), ("dark_drone.mp3", 0.2)]:
+    for bg_file, vol in [("background.mp3", 0.08), ("dark_drone.mp3", 0.15)]:
         if os.path.exists(bg_file):
             audio_layers.append(loop_audio_to_duration(AudioFileClip(bg_file).volumex(vol), final_video.duration))
     
     if os.path.exists("heartbeat.mp3"):
-        hb = loop_audio_to_duration(AudioFileClip("heartbeat.mp3").volumex(0.3), final_video.duration*0.4).set_start(final_video.duration*0.6)
+        hb = loop_audio_to_duration(AudioFileClip("heartbeat.mp3").volumex(0.25), final_video.duration*0.3).set_start(final_video.duration*0.7)
         audio_layers.append(hb)
 
     final_video = final_video.set_audio(CompositeAudioClip(audio_layers))
     
-    out = "master_output.mp4"
-    final_video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
+    output_path = "master_output.mp4"
+    final_video.write_videofile(output_path, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
     
-    # Upload Logic Placeholder
-    print(f"✅ Video Ready: {data['title']}")
+    print(f"🚀 Video Produced: {data['title']}")
+    # upload_video(output_path, f"🚨 {data['title'].upper()}", data['description'])
 
 if __name__ == "__main__":
     asyncio.run(run())
