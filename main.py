@@ -1,17 +1,42 @@
-import os, json, asyncio, requests, base64, pickle, random, numpy as np
+import os, json, asyncio, random, base64, pickle, requests, numpy as np
 from google import genai
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
-from moviepy.editor import VideoClip, AudioFileClip, ImageClip, concatenate_videoclips, concatenate_audioclips, CompositeVideoClip, CompositeAudioClip
+from moviepy.editor import (
+    ImageClip, AudioFileClip, VideoClip,
+    concatenate_videoclips, CompositeVideoClip,
+    CompositeAudioClip
+)
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import edge_tts
 
-# --- 1. SETTINGS ---
-IS_SHORT = os.getenv("IS_SHORT", "true").lower() == "true"
-VIDEO_SIZE = (1080, 1920) if IS_SHORT else (1920, 1080)
-CHANNEL_NAME = "@ScienceWithHrithik"
+# =========================
+# CONSTANTS (SHORTS ONLY)
+# =========================
+VIDEO_SIZE = (1080, 1920)
+FPS = 30
+BITRATE = "12M"
 
-# --- 2. DYNAMIC SCHEMA ---
+GEMINI_KEY = os.getenv("GEMINI_KEY")
+PEXELS_HEADERS = {"Authorization": os.getenv("PEXELS_KEY")}
+
+TOPICS = [
+    "deep space mysteries",
+    "alien civilizations and UFO encounters",
+    "hidden human history",
+    "how the human body works internally",
+    "complex engineering marvels humans built",
+    "how animals and species survive daily life"
+]
+
+KEYWORDS = {
+    "red": ["death", "unknown", "alien", "warning", "impossible", "never", "forbidden"],
+    "yellow": ["engine", "brain", "planet", "signal", "structure", "survive"]
+}
+
+# =========================
+# SCHEMA
+# =========================
 GENAI_SCHEMA = {
     "type": "OBJECT",
     "properties": {
@@ -20,11 +45,16 @@ GENAI_SCHEMA = {
         "ticker_text": {"type": "STRING"},
         "scenes": {
             "type": "ARRAY",
+            "minItems": 6,
+            "maxItems": 8,
             "items": {
                 "type": "OBJECT",
                 "properties": {
                     "text": {"type": "STRING"},
-                    "search_queries": {"type": "ARRAY", "items": {"type": "STRING"}}
+                    "search_queries": {
+                        "type": "ARRAY",
+                        "items": {"type": "STRING"}
+                    }
                 },
                 "required": ["text", "search_queries"]
             }
@@ -33,130 +63,192 @@ GENAI_SCHEMA = {
     "required": ["title", "description", "ticker_text", "scenes"]
 }
 
-# --- 3. SUSPENSEFUL VOICE ENGINE ---
-async def generate_suspenseful_audio(text, output_path):
-    """Generates high-tension narration with dramatic pauses."""
-    # We use GuyNeural for that deep, cinematic documentary feel
-    communicate = edge_tts.Communicate(text, "en-US-GuyNeural", rate="+18%", pitch="-5Hz")
-    await communicate.save(output_path)
+# =========================
+# VOICE (SSML)
+# =========================
+async def generate_voice(text, out):
+    ssml = f"<speak>{text.replace('.', '.<break time=\"600ms\"/>')}</speak>"
+    voice = edge_tts.Communicate(
+        ssml,
+        voice="en-US-GuyNeural",
+        rate="+18%",
+        pitch="-6Hz"
+    )
+    await voice.save(out)
 
-# --- 4. CINEMATIC IMAGE PROCESSING ---
-def apply_vignette(img):
-    """Adds a dark fade to the edges to increase mystery."""
-    width, height = img.size
-    vignette = Image.new('L', (width, height), 255)
-    draw = ImageDraw.Draw(vignette)
-    draw.ellipse([-width//3, -height//3, width + width//3, height + height//3], fill=0)
-    vignette = vignette.filter(ImageFilter.GaussianBlur(radius=width//4))
-    img.paste((0,0,0), (0,0), vignette)
-    return img
+# =========================
+# IMAGE PIPELINE
+# =========================
+def cinematic_image(raw):
+    with open("raw.png", "wb") as f:
+        f.write(raw)
+    img = Image.open("raw.png").convert("RGB")
 
-def process_cinematic_image(raw_data):
-    with open("raw.png", "wb") as f: f.write(raw_data)
-    with Image.open("raw.png") as img:
-        img = img.convert("RGB")
-        target = VIDEO_SIZE[0]/VIDEO_SIZE[1]
-        w, h = img.size
-        if w/h > target:
-            new_w = int(h * target); img = img.crop(((w-new_w)//2, 0, (w+new_w)//2, h))
-        else:
-            new_h = int(w / target); img = img.crop((0, (h-new_h)//2, w, (h+new_h)//2))
-        
-        img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
-        img = apply_vignette(img)
-        img = ImageEnhance.Contrast(img).enhance(1.5)
-        img = ImageEnhance.Color(img).enhance(0.75) # Muted colors for spookiness
-        img.save("processed.png")
+    w, h = img.size
+    target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
+    if w / h > target:
+        nw = int(h * target)
+        img = img.crop(((w - nw)//2, 0, (w + nw)//2, h))
+    else:
+        nh = int(w / target)
+        img = img.crop((0, (h - nh)//2, w, (h + nh)//2))
+
+    img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
+    img = ImageEnhance.Brightness(img).enhance(0.95)
+    img = ImageEnhance.Contrast(img).enhance(1.6)
+    img = ImageEnhance.Color(img).enhance(0.65)
+
+    vignette = Image.new("L", VIDEO_SIZE, 255)
+    d = ImageDraw.Draw(vignette)
+    d.ellipse([-300, -500, 1380, 2420], fill=0)
+    vignette = vignette.filter(ImageFilter.GaussianBlur(300))
+    img.paste((0, 0, 0), (0, 0), vignette)
+
+    img.save("processed.png")
     return "processed.png"
 
-# --- 5. OVERLAYS & YOUTUBE UPLOADER ---
-def create_overlays(ticker_text, duration):
+# =========================
+# SMART SUBTITLES
+# =========================
+def subtitle_clip(text, duration):
+    words = text.split()
     def make_frame(t):
-        img = Image.new('RGB', VIDEO_SIZE, (0, 0, 0))
+        img = Image.new("RGBA", VIDEO_SIZE, (0,0,0,0))
         draw = ImageDraw.Draw(img)
-        try: font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 45)
-        except: font = ImageFont.load_default()
-        bar_h, bar_y = 75, VIDEO_SIZE[1] - 130
-        draw.rectangle([0, bar_y, VIDEO_SIZE[0], bar_y + bar_h], fill=(130, 0, 0))
-        scroll = f"  ⚠️ {ticker_text.upper()}          " * 3
-        w = draw.textlength(scroll, font=font)
-        x = VIDEO_SIZE[0] - (170 * t) % (w + VIDEO_SIZE[0])
-        draw.text((x, bar_y + 15), scroll, font=font, fill="white")
+        try:
+            font = ImageFont.truetype(
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 68
+            )
+        except:
+            font = ImageFont.load_default()
+
+        idx = min(int(t / duration * len(words)), len(words)-1)
+        word = words[idx].lower()
+
+        color = (255,255,255,255)
+        if word in KEYWORDS["red"]:
+            color = (255,60,60,255)
+        elif word in KEYWORDS["yellow"]:
+            color = (255,200,60,255)
+
+        w, h = draw.textsize(word, font)
+        draw.text(
+            ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2),
+            word,
+            font=font,
+            fill=color
+        )
         return np.array(img)
-    mask = VideoClip(lambda t: np.where(make_frame(t) == 0, 0, 1)[:,:,0], duration=duration, ismask=True)
-    return VideoClip(make_frame, duration=duration).set_mask(mask)
 
-def upload_video(file, title, desc):
-    """Full YouTube upload implementation."""
-    try:
-        creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
-        youtube = build('youtube', 'v3', credentials=creds)
-        body = {
-            'snippet': {'title': title, 'description': desc, 'categoryId': '28'},
-            'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
-        }
-        youtube.videos().insert(
-            part="snippet,status", 
-            body=body, 
-            media_body=MediaFileUpload(file, chunksize=-1, resumable=True)
-        ).execute()
-        print(f"🚀 Published successfully: {title}")
-    except Exception as e:
-        print(f"❌ Upload Error: {e}")
+    return VideoClip(make_frame, duration=duration)
 
-# --- 6. CORE PRODUCTION ENGINE ---
-async def start_factory():
-    client = genai.Client(api_key=os.getenv("GEMINI_KEY"))
-    
-    # Randomly select a viral mystery niche
-    niche = random.choice(["Forbidden History", "Terrifying Space Facts", "Deep Sea Anomalies", "Unsolved Crimes"])
-    topic_res = client.models.generate_content(model="gemini-2.0-flash", contents=f"Brainstorm one specific, terrifying viral topic about {niche}. Just the name.")
-    topic = topic_res.text.strip()
-    
-    print(f"🔥 Generating: {topic}")
-    
-    prompt = f"Write a chilling, fast-paced script for a {topic} documentary. Short punchy sentences. High suspense. Max 45 seconds."
-    response = client.models.generate_content(model="gemini-2.0-flash", contents=prompt, config={'response_mime_type': 'application/json', 'response_schema': GENAI_SCHEMA})
-    data = json.loads(response.text)
-    
+# =========================
+# GLITCH TRANSITION
+# =========================
+def glitch_clip():
+    if not os.path.exists("glitch.mp3"):
+        return None
+    return AudioFileClip("glitch.mp3").volumex(0.5)
+
+# =========================
+# UPLOAD
+# =========================
+def upload(file, title, desc):
+    creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
+    yt = build("youtube", "v3", credentials=creds)
+    yt.videos().insert(
+        part="snippet,status",
+        body={
+            "snippet": {"title": title, "description": desc, "categoryId": "28"},
+            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+        },
+        media_body=MediaFileUpload(file, resumable=True)
+    ).execute()
+
+# =========================
+# MAIN FACTORY
+# =========================
+async def run():
+    client = genai.Client(api_key=GEMINI_KEY)
+    domain = random.choice(TOPICS)
+
+    topic = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=f"Give ONE terrifying short-form topic about {domain}"
+    ).text.strip()
+
+    prompt = f"""
+    Start in the middle of danger.
+    No intro. Short sentences.
+    45–55 seconds total.
+    End unresolved.
+    Topic: {topic}
+    """
+
+    res = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=prompt,
+        config={"response_mime_type":"application/json","response_schema":GENAI_SCHEMA}
+    )
+    data = json.loads(res.text)
+
     clips = []
-    for i, scene in enumerate(data['scenes']):
-        a_file = f"v_{i}.mp3"
-        await generate_suspenseful_audio(scene['text'], a_file)
-        audio = AudioFileClip(a_file)
-        
-        headers = {"Authorization": os.getenv("PEXELS_KEY")}
-        r = requests.get(f"https://api.pexels.com/v1/search?query={scene['search_queries'][0]} cinematic dark&per_page=1", headers=headers).json()
-        
-        if r.get('photos'):
-            processed = process_cinematic_image(requests.get(r['photos'][0]['src']['large2x']).content)
-            clip = ImageClip(processed).set_duration(audio.duration).set_audio(audio)
-            # Apply Ken Burns Zoom & Crossfade
-            clip = clip.resize(lambda t: 1 + 0.05 * t).crossfadein(0.5)
-            clips.append(clip)
+    total_duration = 0
 
-    if not clips: return
+    for i, scene in enumerate(data["scenes"]):
+        audio_file = f"v{i}.mp3"
+        await generate_voice(scene["text"], audio_file)
+        audio = AudioFileClip(audio_file)
+        total_duration += audio.duration
+
+        refined = client.models.generate_content(
+            model="gemini-2.0-flash",
+            contents=f"Cinematic stock footage search for: {scene['search_queries'][0]}"
+        ).text.strip()
+
+        r = requests.get(
+            f"https://api.pexels.com/v1/search?query={refined} dark cinematic&per_page=1",
+            headers=PEXELS_HEADERS
+        ).json()
+
+        if not r.get("photos"):
+            continue
+
+        img = requests.get(r["photos"][0]["src"]["large2x"]).content
+        processed = cinematic_image(img)
+
+        z1, z2 = random.uniform(1,1.03), random.uniform(1.04,1.07)
+        base = ImageClip(processed).set_duration(audio.duration)
+        base = base.resize(lambda t: z1 + (z2-z1)*(t/audio.duration))
+
+        subs = subtitle_clip(scene["text"], audio.duration)
+        clip = CompositeVideoClip([base, subs]).set_audio(audio)
+        clips.append(clip)
+
     video = concatenate_videoclips(clips, method="compose")
-    
-    # Overlays
-    ticker = create_overlays(data['ticker_text'], video.duration)
-    video = CompositeVideoClip([video, ticker])
 
-    # Audio Layering
-    audio_layers = [video.audio]
+    layers = [video.audio]
     if os.path.exists("background.mp3"):
-        bg = AudioFileClip("background.mp3")
-        n_loops = int(np.ceil(video.duration/bg.duration))
-        bg_final = concatenate_audioclips([bg] * n_loops).subclip(0, video.duration).volumex(0.12)
-        audio_layers.append(bg_final)
+        layers.append(AudioFileClip("background.mp3").volumex(0.08).set_duration(video.duration))
+    if os.path.exists("heartbeat.mp3"):
+        hb = AudioFileClip("heartbeat.mp3").volumex(0.25)
+        layers.append(hb.set_start(video.duration*0.7))
+    if os.path.exists("dark_drone.mp3"):
+        layers.append(AudioFileClip("dark_drone.mp3").volumex(0.2))
 
-    video = video.set_audio(CompositeAudioClip(audio_layers))
-    
-    output_file = "master_render.mp4"
-    video.write_videofile(output_file, fps=30, codec="libx264", audio_codec="aac")
-    
-    # UPLOAD CALL
-    upload_video(output_file, f"🚨 {data['title'].upper()}", data['description'])
+    video = video.set_audio(CompositeAudioClip(layers))
 
+    out = "shorts_v2.mp4"
+    video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
+
+    upload(
+        out,
+        f"🚨 {data['title'].upper()}",
+        data["description"] + "\n#shorts #science #space #history"
+    )
+
+# =========================
+# ENTRY
+# =========================
 if __name__ == "__main__":
-    asyncio.run(start_factory())
+    asyncio.run(run())
