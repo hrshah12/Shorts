@@ -6,12 +6,10 @@ from moviepy.editor import (
     concatenate_videoclips, CompositeVideoClip,
     CompositeAudioClip, concatenate_audioclips
 )
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # ======================================================
-# GLOBAL SETTINGS (SHORTS ONLY)
+# GLOBAL SETTINGS
 # ======================================================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
@@ -24,7 +22,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY")
-TOKEN_JSON = os.getenv("TOKEN_JSON")
 
 if not GEMINI_KEY:
     raise RuntimeError("❌ GEMINI_KEY missing")
@@ -32,7 +29,7 @@ if not GEMINI_KEY:
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
 # ======================================================
-# CONTENT DOMAINS (LOCKED)
+# CONTENT DOMAINS
 # ======================================================
 TOPICS = [
     "deep space mysteries",
@@ -44,8 +41,8 @@ TOPICS = [
 ]
 
 KEYWORDS = {
-    "red": {"alien","unknown","forbidden","never","impossible","warning","death"},
-    "yellow": {"planet","engine","brain","signal","structure","ancient"}
+    "red": {"alien","unknown","forbidden","never","impossible","warning","death","void"},
+    "yellow": {"planet","engine","brain","signal","structure","ancient","discovery"}
 }
 
 # ======================================================
@@ -78,12 +75,11 @@ GENAI_SCHEMA = {
 }
 
 # ======================================================
-# FALLBACK IMAGE (SELF-HEALING)
+# FALLBACK IMAGE
 # ======================================================
 def generate_placeholder():
     path = os.path.join(BASE_DIR, "auto_fallback.jpg")
-    img = Image.new("RGB", VIDEO_SIZE, (12, 12, 12))
-    img.save(path)
+    Image.new("RGB", VIDEO_SIZE, (15, 15, 15)).save(path)
     return path
 
 FALLBACK_IMAGE = generate_placeholder()
@@ -92,6 +88,7 @@ FALLBACK_IMAGE = generate_placeholder()
 # IMAGE FETCH (PEXELS → PIXABAY → FALLBACK)
 # ======================================================
 def fetch_image(query):
+    # Pexels
     try:
         r = requests.get(
             "https://api.pexels.com/v1/search",
@@ -100,10 +97,42 @@ def fetch_image(query):
             timeout=10
         )
         if r.status_code == 200 and r.json().get("photos"):
-            return requests.get(r.json()["photos"][0]["src"]["large2x"]).content
+            return requests.get(r.json()["photos"][0]["src"]["large2x"], timeout=10).content
     except:
         pass
 
+    # Pixabay (HTTPS)
     try:
         r = requests.get(
-            "http
+            "https://pixabay.com/api/",
+            params={
+                "key": PIXABAY_KEY,
+                "q": query,
+                "image_type": "photo",
+                "orientation": "vertical",
+                "per_page": 3
+            },
+            timeout=10
+        )
+        if r.status_code == 200 and r.json().get("hits"):
+            return requests.get(r.json()["hits"][0]["largeImageURL"], timeout=10).content
+    except:
+        pass
+
+    return open(FALLBACK_IMAGE, "rb").read()
+
+# ======================================================
+# AUDIO LOOPING (ROBUST)
+# ======================================================
+def loop_audio_to_duration(audio, target_duration):
+    if audio.duration >= target_duration:
+        return audio.subclip(0, target_duration)
+    loops = int(np.ceil(target_duration / audio.duration))
+    return concatenate_audioclips([audio] * loops).subclip(0, target_duration)
+
+# ======================================================
+# SSML VOICE (CORRECTLY USED)
+# ======================================================
+async def generate_voice(text, out):
+    break_tag = '<break time="650ms"/>'
+    processed = text.replace(".", f". {break
