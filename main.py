@@ -10,13 +10,18 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import edge_tts
 
-# =========================
+# ======================================================
 # GLOBAL SETTINGS
-# =========================
+# ======================================================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
 BITRATE = "12M"
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# ======================================================
+# ENVIRONMENT KEYS
+# ======================================================
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY")
@@ -24,24 +29,18 @@ PIXABAY_KEY = os.getenv("PIXABAY_KEY")
 if not GEMINI_KEY:
     raise RuntimeError("❌ GEMINI_KEY missing")
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-FALLBACK_IMAGE = os.path.join(BASE_DIR, "assets", "fallback.jpg")
-
-if not os.path.exists(FALLBACK_IMAGE):
-    raise FileNotFoundError(f"Fallback image not found at {FALLBACK_IMAGE}")
-
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
-# =========================
+# ======================================================
 # CONTENT DOMAINS (LOCKED)
-# =========================
+# ======================================================
 TOPICS = [
     "deep space mysteries",
-    "alien civilizations and UFO encounters",
+    "alien civilizations",
     "hidden human history",
-    "how the human body works internally",
-    "complex engineering marvels humans built",
-    "how animals and species survive daily life"
+    "how the human body works",
+    "engineering marvels humans built",
+    "how animals survive daily life"
 ]
 
 KEYWORDS = {
@@ -49,9 +48,9 @@ KEYWORDS = {
     "yellow": {"planet","engine","brain","signal","structure","survive"}
 }
 
-# =========================
+# ======================================================
 # GEMINI SCHEMA
-# =========================
+# ======================================================
 GENAI_SCHEMA = {
     "type": "OBJECT",
     "properties": {
@@ -78,48 +77,61 @@ GENAI_SCHEMA = {
     "required": ["title","description","ticker_text","scenes"]
 }
 
-# =========================
-# SAFE PEXELS SEARCH
-# =========================
-def pexels_search(query, retries=2):
+# ======================================================
+# FALLBACK IMAGE (SELF-HEALING)
+# ======================================================
+POSSIBLE_FALLBACK_PATHS = [
+    os.path.join(BASE_DIR, "assets", "fallback.jpg"),
+    os.path.join(BASE_DIR, "Shorts", "assets", "fallback.jpg"),
+    os.path.join(os.getcwd(), "assets", "fallback.jpg"),
+]
+
+def generate_placeholder():
+    path = os.path.join(BASE_DIR, "auto_fallback.jpg")
+    img = Image.new("RGB", VIDEO_SIZE, (12, 12, 12))
+    draw = ImageDraw.Draw(img)
+    draw.text(
+        (VIDEO_SIZE[0]//2 - 220, VIDEO_SIZE[1]//2),
+        "CONTENT LOADING",
+        fill=(180,180,180)
+    )
+    img.save(path)
+    return path
+
+def resolve_fallback_image():
+    for p in POSSIBLE_FALLBACK_PATHS:
+        if os.path.exists(p):
+            print(f"✅ Using fallback image: {p}")
+            return p
+    print("⚠️ No fallback image found — auto generating")
+    return generate_placeholder()
+
+FALLBACK_IMAGE = resolve_fallback_image()
+
+# ======================================================
+# SAFE IMAGE PROVIDERS
+# ======================================================
+def pexels_search(query):
     if not PEXELS_HEADERS:
         return None
-
-    for attempt in range(retries):
-        try:
-            r = requests.get(
-                "https://api.pexels.com/v1/search",
-                headers=PEXELS_HEADERS,
-                params={
-                    "query": query,
-                    "per_page": 1,
-                    "orientation": "portrait"
-                },
-                timeout=10
-            )
-
-            if r.status_code != 200:
-                print(f"⚠️ Pexels HTTP {r.status_code}")
-                time.sleep(2)
-                continue
-
+    try:
+        r = requests.get(
+            "https://api.pexels.com/v1/search",
+            headers=PEXELS_HEADERS,
+            params={"query": query, "per_page": 1, "orientation": "portrait"},
+            timeout=10
+        )
+        if r.status_code == 200:
             data = r.json()
             if data.get("photos"):
                 return data["photos"][0]["src"]["large2x"]
-
-        except Exception as e:
-            print("❌ Pexels error:", e)
-            time.sleep(2)
-
+    except:
+        pass
     return None
 
-# =========================
-# SAFE PIXABAY SEARCH (BACKUP)
-# =========================
 def pixabay_search(query):
     if not PIXABAY_KEY:
         return None
-
     try:
         r = requests.get(
             "https://pixabay.com/api/",
@@ -133,43 +145,31 @@ def pixabay_search(query):
             },
             timeout=10
         )
-
-        if r.status_code != 200:
-            print(f"⚠️ Pixabay HTTP {r.status_code}")
-            return None
-
-        data = r.json()
-        if data.get("hits"):
-            return data["hits"][0]["largeImageURL"]
-
-    except Exception as e:
-        print("❌ Pixabay error:", e)
-
+        if r.status_code == 200:
+            data = r.json()
+            if data.get("hits"):
+                return data["hits"][0]["largeImageURL"]
+    except:
+        pass
     return None
 
-# =========================
-# IMAGE FETCH PIPELINE
-# =========================
 def fetch_image(query):
     url = pexels_search(query)
     if url:
         return requests.get(url, timeout=10).content
 
-    print("🔁 Switching to Pixabay")
     url = pixabay_search(query)
     if url:
         return requests.get(url, timeout=10).content
 
-    print("🟡 Using local fallback image")
     return FALLBACK_IMAGE
 
-# =========================
+# ======================================================
 # SSML VOICE
-# =========================
+# ======================================================
 async def generate_voice(text, out):
     paused = text.replace(".", '.<break time="600ms"/>')
     ssml = f"<speak>{paused}</speak>"
-
     voice = edge_tts.Communicate(
         ssml,
         voice="en-US-GuyNeural",
@@ -178,9 +178,9 @@ async def generate_voice(text, out):
     )
     await voice.save(out)
 
-# =========================
-# CINEMATIC IMAGE PROCESSING
-# =========================
+# ======================================================
+# IMAGE PROCESSING
+# ======================================================
 def cinematic_image(raw):
     if isinstance(raw, str):
         img = Image.open(raw).convert("RGB")
@@ -192,7 +192,7 @@ def cinematic_image(raw):
     w, h = img.size
     target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
 
-    if w / h > target:
+    if w/h > target:
         nw = int(h * target)
         img = img.crop(((w-nw)//2,0,(w+nw)//2,h))
     else:
@@ -213,9 +213,9 @@ def cinematic_image(raw):
     img.save("processed.png")
     return "processed.png"
 
-# =========================
+# ======================================================
 # SUBTITLES
-# =========================
+# ======================================================
 def subtitle_clip(text, duration):
     words = text.split()
 
@@ -250,9 +250,9 @@ def subtitle_clip(text, duration):
 
     return VideoClip(make_frame, duration=duration)
 
-# =========================
+# ======================================================
 # YOUTUBE UPLOAD
-# =========================
+# ======================================================
 def upload_video(file, title, desc):
     creds = pickle.loads(base64.b64decode(os.getenv("TOKEN_JSON")))
     yt = build("youtube","v3",credentials=creds)
@@ -265,9 +265,9 @@ def upload_video(file, title, desc):
         media_body=MediaFileUpload(file,resumable=True)
     ).execute()
 
-# =========================
+# ======================================================
 # MAIN PIPELINE (BULLETPROOF)
-# =========================
+# ======================================================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
     domain = random.choice(TOPICS)
@@ -278,9 +278,8 @@ async def run():
     ).text.strip()
 
     prompt = f"""
-    Start in the middle of danger.
+    Start mid-action.
     No intro.
-    Short sentences.
     45–55 seconds.
     End unresolved.
     Topic: {topic}
@@ -305,8 +304,8 @@ async def run():
             contents=f"Cinematic stock footage search for: {scene['search_queries'][0]}"
         ).text.strip()
 
-        raw_img = fetch_image(refined + " dark cinematic dramatic")
-        processed = cinematic_image(raw_img)
+        raw = fetch_image(refined + " dark cinematic dramatic")
+        processed = cinematic_image(raw)
 
         z1, z2 = random.uniform(1,1.03), random.uniform(1.04,1.07)
         base = ImageClip(processed).set_duration(audio.duration)
@@ -329,13 +328,7 @@ async def run():
     video = video.set_audio(CompositeAudioClip(layers))
 
     out = "shorts_final.mp4"
-    video.write_videofile(
-        out,
-        fps=FPS,
-        bitrate=BITRATE,
-        codec="libx264",
-        audio_codec="aac"
-    )
+    video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
 
     upload_video(
         out,
@@ -343,9 +336,8 @@ async def run():
         data["description"] + "\n#shorts #science #space"
     )
 
-# =========================
+# ======================================================
 # ENTRY
-# =========================
+# ======================================================
 if __name__ == "__main__":
     asyncio.run(run())
-
