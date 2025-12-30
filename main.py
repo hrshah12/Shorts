@@ -85,7 +85,7 @@ def generate_placeholder():
 FALLBACK_IMAGE = generate_placeholder()
 
 # ======================================================
-# IMAGE FETCH (PEXELS → PIXABAY → FALLBACK)
+# IMAGE FETCH
 # ======================================================
 def fetch_image(query):
     try:
@@ -120,7 +120,7 @@ def fetch_image(query):
     return open(FALLBACK_IMAGE, "rb").read()
 
 # ======================================================
-# AUDIO LOOPING (ROBUST)
+# AUDIO LOOPING (SAFE)
 # ======================================================
 def loop_audio_to_duration(audio, target_duration):
     if audio.duration >= target_duration:
@@ -129,7 +129,7 @@ def loop_audio_to_duration(audio, target_duration):
     return concatenate_audioclips([audio] * loops).subclip(0, target_duration)
 
 # ======================================================
-# SSML VOICE (SYNTAX-SAFE)
+# SSML VOICE (SAFE, NO F-STRINGS)
 # ======================================================
 async def generate_voice(text, out):
     break_tag = '<break time="650ms"/>'
@@ -245,12 +245,8 @@ async def run():
         processed = cinematic_image(raw)
 
         z1, z2 = random.uniform(1,1.02), random.uniform(1.06,1.10)
-        base = (
-            ImageClip(processed)
-            .set_duration(audio.duration)
-            .resize(lambda t: z1 + (z2-z1)*(t/audio.duration))
-            .convert_rgb()
-        )
+        base = ImageClip(processed).set_duration(audio.duration)
+        base = base.resize(lambda t: z1 + (z2-z1)*(t/audio.duration))
 
         subs = subtitle_clip(scene["text"], audio.duration)
         clip = CompositeVideoClip([base, subs]).set_audio(audio).crossfadein(0.4)
