@@ -12,12 +12,12 @@ from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # ======================================================
-# GLOBAL SETTINGS (SHORTS LOCK)
+# GLOBAL SETTINGS — SHORTS ONLY
 # ======================================================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
 BITRATE = "10M"
-MAX_SHORT_DURATION = 58.0
+MAX_DURATION = 58.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ======================================================
@@ -34,55 +34,29 @@ if not GEMINI_KEY or not TOKEN_JSON:
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
 # ======================================================
-# SYSTEM ROLE (ANTI-CREEPYPASTA LOCK)
-# ======================================================
-SYSTEM_PROMPT = """
-You are a professional documentary filmmaker and science communicator.
-
-RULES:
-- Only real-world topics
-- Only science, engineering, biology, history, or nature
-- Educational, serious tone
-
-FORBIDDEN:
-- Fiction
-- Horror stories
-- Creepypasta
-- Slender Man
-- Ghosts, demons, aliens as fantasy
-
-Everything must be factual and educational.
-"""
-
-# ======================================================
-# TOPIC CATEGORIES (GOLD STANDARD)
+# TOPIC LOCK (NO FICTION GUARANTEE)
 # ======================================================
 TOPICS = {
     "deep_ocean": {
-        "description": "Deep ocean pressure, darkness, bioluminescence, survival",
-        "visual_bias": "cinematic underwater deep sea"
+        "desc": "deep ocean pressure abyssal zone bioluminescence survival",
+        "bias": "cinematic underwater deep sea submarine"
     },
     "human_body": {
-        "description": "Human body microscopic biology, organs, nerves, DNA",
-        "visual_bias": "microscopic medical imaging macro"
+        "desc": "human body microscopic biology organs nervous system",
+        "bias": "microscopic medical macro human anatomy"
     },
-    "human_engineering": {
-        "description": "Human engineering marvels and complex machines",
-        "visual_bias": "cinematic engineering macro detail"
+    "engineering": {
+        "desc": "complex human engineering machines infrastructure",
+        "bias": "cinematic engineering macro industrial"
     },
-    "human_history": {
-        "description": "Ancient and modern human history and lost technology",
-        "visual_bias": "historical reconstruction cinematic"
+    "history": {
+        "desc": "ancient human history lost technology civilization",
+        "bias": "historical reconstruction cinematic"
     }
 }
 
-KEYWORDS_COLOR = {
-    "red": {"death","danger","pressure","collapse","failure"},
-    "yellow": {"signal","energy","system","structure","ancient"}
-}
-
 # ======================================================
-# JSON SCHEMA (STRICT SEPARATION)
+# JSON SCHEMA (STRICT)
 # ======================================================
 GENAI_SCHEMA = {
     "type": "OBJECT",
@@ -97,13 +71,12 @@ GENAI_SCHEMA = {
                 "type": "OBJECT",
                 "properties": {
                     "narration": {"type": "STRING"},
-                    "visual": {"type": "STRING"},
                     "keywords": {
                         "type": "ARRAY",
                         "items": {"type": "STRING"}
                     }
                 },
-                "required": ["narration","visual","keywords"]
+                "required": ["narration","keywords"]
             }
         }
     },
@@ -111,40 +84,41 @@ GENAI_SCHEMA = {
 }
 
 # ======================================================
-# HELPERS
+# TEXT SANITIZATION (TTS SAFE)
 # ======================================================
 def clean_text(text: str) -> str:
-    # Remove SSML or hallucinated tags
     text = re.sub(r"<[^>]+>", "", text)
     text = re.sub(r"\[[^\]]+\]", "", text)
     text = re.sub(r"\(.*?\)", "", text)
 
-    # Normalize smart quotes & dashes (TTS-safe)
     replacements = {
         "“": '"', "”": '"',
         "‘": "'", "’": "'",
         "—": "-", "–": "-",
         "…": "...",
-        " ": " ",  # narrow no-break space
-        "\u00a0": " "  # non-breaking space
+        "\u00a0": " "
     }
 
-    for bad, good in replacements.items():
-        text = text.replace(bad, good)
+    for k, v in replacements.items():
+        text = text.replace(k, v)
 
-    # Collapse extra whitespace
     text = re.sub(r"\s+", " ", text)
-
     return text.strip()
 
+# ======================================================
+# FALLBACK IMAGE
+# ======================================================
 def get_fallback():
-    path = os.path.join(BASE_DIR, "auto_fallback.jpg")
+    path = os.path.join(BASE_DIR, "fallback.jpg")
     if not os.path.exists(path):
-        Image.new("RGB", VIDEO_SIZE, (10, 10, 10)).save(path)
+        Image.new("RGB", VIDEO_SIZE, (10,10,10)).save(path)
     return path
 
-FALLBACK_PATH = get_fallback()
+FALLBACK_IMAGE = get_fallback()
 
+# ======================================================
+# IMAGE FETCH
+# ======================================================
 def fetch_image(query):
     try:
         r = requests.get(
@@ -166,8 +140,8 @@ def fetch_image(query):
             params={
                 "key": PIXABAY_KEY,
                 "q": query,
-                "orientation": "vertical",
                 "image_type": "photo",
+                "orientation": "vertical",
                 "per_page": 3
             },
             timeout=10
@@ -179,24 +153,38 @@ def fetch_image(query):
     except:
         pass
 
-    return open(FALLBACK_PATH, "rb").read()
+    return open(FALLBACK_IMAGE, "rb").read()
 
-async def generate_voice(narration, out):
-    narration = clean_text(narration)
-    pause = '<break time="600ms"/>'
-    processed = narration.replace(".", ". " + pause)
-    ssml = "<speak><prosody rate='+16%' pitch='-4Hz'>" + processed + "</prosody></speak>"
-    await edge_tts.Communicate(ssml, "en-US-GuyNeural").save(out)
+# ======================================================
+# VOICE — NO SSML (CRITICAL FIX)
+# ======================================================
+async def generate_voice(text, out):
+    clean = clean_text(text)
+    clean = clean.replace(". ", ".\n").replace("!", "!\n").replace("?", "?\n")
 
+    tts = edge_tts.Communicate(
+        text=clean,
+        voice="en-US-GuyNeural",
+        rate="+16%",
+        pitch="-4Hz"
+    )
+    await tts.save(out)
+
+# ======================================================
+# AUDIO LOOP
+# ======================================================
 def loop_audio(audio, duration):
     if audio.duration >= duration:
         return audio.subclip(0, duration)
     loops = int(np.ceil(duration / audio.duration))
     return concatenate_audioclips([audio] * loops).subclip(0, duration)
 
+# ======================================================
+# IMAGE PROCESSING
+# ======================================================
 def cinematic_image(raw):
     raw_path = os.path.join(BASE_DIR, "raw.png")
-    proc_path = os.path.join(BASE_DIR, "processed.png")
+    out_path = os.path.join(BASE_DIR, "processed.png")
 
     with open(raw_path, "wb") as f:
         f.write(raw)
@@ -222,9 +210,12 @@ def cinematic_image(raw):
     mask = mask.filter(ImageFilter.GaussianBlur(280))
     img.paste((0,0,0), (0,0), mask)
 
-    img.save(proc_path)
-    return proc_path
+    img.save(out_path)
+    return out_path
 
+# ======================================================
+# SUBTITLES
+# ======================================================
 def subtitle_clip(text, duration):
     words = clean_text(text).split()
 
@@ -241,81 +232,52 @@ def subtitle_clip(text, duration):
         idx = min(int(t / duration * len(words)), len(words)-1)
         word = words[idx].upper()
 
-        color = (255,255,255)
-        if word.lower() in KEYWORDS_COLOR["red"]:
-            color = (255,60,60)
-        elif word.lower() in KEYWORDS_COLOR["yellow"]:
-            color = (255,230,50)
-
         bbox = draw.textbbox((0,0), word, font=font)
         w = bbox[2] - bbox[0]
         pos = ((VIDEO_SIZE[0]-w)//2, VIDEO_SIZE[1]//2)
 
         draw.text((pos[0]+5,pos[1]+5), word, font=font, fill=(20,20,20))
-        draw.text(pos, word, font=font, fill=color)
+        draw.text(pos, word, font=font, fill=(255,255,255))
         return np.array(img)
 
     clip = VideoClip(make_frame, duration=duration)
-    clip = clip.fx(vfx.mask_color, color=[0,0,0], thr=10, s=5)
+    clip = clip.fx(vfx.mask_color, color=[0,0,0], thr=10)
     return clip
 
 # ======================================================
-# MAIN PIPELINE
+# MAIN
 # ======================================================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
-
-    # Lock role
-    client.models.generate_content(
-        model="gemini-2.0-flash",
-        contents=SYSTEM_PROMPT
-    )
 
     category_key = random.choice(list(TOPICS.keys()))
     category = TOPICS[category_key]
 
     topic = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=(
-            f"Give ONE real, mind-blowing fact about {category['description']}. "
-            "Max 5 words."
-        )
+        contents=f"Give ONE real, mind-blowing fact about {category['desc']}. Max 5 words."
     ).text.strip()
 
-    script_prompt = f"""
-You are creating a short documentary.
-
-Topic: {topic}
-Category: {category['description']}
-
-STYLE:
-- Educational
-- Serious
-- Awe-inspiring
+    prompt = f"""
+You are a professional documentary filmmaker.
 
 RULES:
-- narration: spoken words only
-- visual: what should be shown
-- keywords: concrete search terms
-- NO fiction
-- NO SSML
-- NO stage directions
+- Educational only
+- No fiction, no horror
+- narration = spoken words only
+- keywords = visual search terms only
 
-VISUAL BIAS:
-{category['visual_bias']}
+Topic: {topic}
+Category: {category['desc']}
 """
 
     res = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=script_prompt,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": GENAI_SCHEMA
-        }
+        contents=prompt,
+        config={"response_mime_type":"application/json","response_schema":GENAI_SCHEMA}
     )
 
     data = json.loads(res.text)
-
     clips = []
 
     for i, scene in enumerate(data["scenes"]):
@@ -323,10 +285,10 @@ VISUAL BIAS:
         await generate_voice(scene["narration"], audio_path)
         audio = AudioFileClip(audio_path)
 
-        query = " ".join(scene["keywords"]) + " " + category["visual_bias"]
+        query = category["bias"] + " " + " ".join(scene["keywords"])
         img = cinematic_image(fetch_image(query))
 
-        z1, z2 = random.uniform(1.0,1.02), random.uniform(1.15,1.25)
+        z1, z2 = random.uniform(1.05,1.08), random.uniform(1.18,1.25)
         base = ImageClip(img).set_duration(audio.duration)
         base = base.resize(lambda t: z1 + (z2-z1)*(t/audio.duration))
 
@@ -335,13 +297,12 @@ VISUAL BIAS:
         clips.append(clip)
 
     video = concatenate_videoclips(clips, method="compose")
-
-    if video.duration > MAX_SHORT_DURATION:
-        video = video.subclip(0, MAX_SHORT_DURATION)
+    if video.duration > MAX_DURATION:
+        video = video.subclip(0, MAX_DURATION)
 
     layers = [video.audio]
-    for name, vol in [("background.mp3",0.08),("dark_drone.mp3",0.15)]:
-        p = os.path.join(BASE_DIR, name)
+    for bg, vol in [("background.mp3",0.08),("dark_drone.mp3",0.15)]:
+        p = os.path.join(BASE_DIR, bg)
         if os.path.exists(p):
             layers.append(loop_audio(AudioFileClip(p).volumex(vol), video.duration))
 
@@ -352,22 +313,22 @@ VISUAL BIAS:
                           codec="libx264", audio_codec="aac")
 
     creds = pickle.loads(base64.b64decode(TOKEN_JSON))
-    youtube = build("youtube", "v3", credentials=creds)
+    yt = build("youtube", "v3", credentials=creds)
 
-    youtube.videos().insert(
+    yt.videos().insert(
         part="snippet,status",
         body={
             "snippet":{
-                "title": "🧠 " + data["title"],
-                "description": data["description"] + "\n\n#shorts #science #education",
-                "categoryId": "28"
+                "title":"🧠 "+data["title"],
+                "description":data["description"]+"\n\n#shorts #science",
+                "categoryId":"28"
             },
             "status":{"privacyStatus":"public","selfDeclaredMadeForKids":False}
         },
         media_body=MediaFileUpload(out, resumable=True)
     ).execute()
 
-    print("🚀 EDUCATIONAL SHORT UPLOADED")
+    print("🚀 SHORT UPLOADED SUCCESSFULLY")
 
 if __name__ == "__main__":
     asyncio.run(run())
