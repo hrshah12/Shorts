@@ -51,7 +51,7 @@ TOPICS = {
     },
     "history": {
         "desc": "ancient human history lost technology civilization",
-        "bias": "historical reconstruction cinematic"
+        "bias": "historical reconstruction cinematic monuments Mythics"
     }
 }
 
@@ -320,7 +320,7 @@ Category: {category['desc']}
         body={
             "snippet":{
                 "title":"🧠 "+data["title"],
-                "description":data["description"]+"\n\n#shorts #science",
+                "description":data["description"]+"\n\n#shorts #science #Shorts #Youtube #10M #Subscribe #Like",
                 "categoryId":"28"
             },
             "status":{"privacyStatus":"public","selfDeclaredMadeForKids":False}
@@ -332,3 +332,4 @@ Category: {category['desc']}
 
 if __name__ == "__main__":
     asyncio.run(run())
+
