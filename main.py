@@ -34,25 +34,36 @@ if not GEMINI_KEY or not TOKEN_JSON:
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
 # ======================================================
-# TOPIC MEMORY & BANS
+# MEMORY FILES
 # ======================================================
 USED_TOPICS_FILE = os.path.join(BASE_DIR, "used_topics.json")
+USED_IMAGES_FILE = os.path.join(BASE_DIR, "used_images.json")
 COOLDOWN_FILE = os.path.join(BASE_DIR, "category_cooldowns.json")
 
-BANNED_TOPICS = {
-    "antikythera",
-    "antikythera mechanism"
-}
+BANNED_TOPICS = {"antikythera", "antikythera mechanism"}
 
-def load_used_topics():
-    if not os.path.exists(USED_TOPICS_FILE):
-        return []
-    with open(USED_TOPICS_FILE, "r") as f:
+# ======================================================
+# MEMORY HELPERS
+# ======================================================
+def load_json(path, default):
+    if not os.path.exists(path):
+        return default
+    with open(path, "r") as f:
         return json.load(f)
 
-def save_used_topics(topics):
-    with open(USED_TOPICS_FILE, "w") as f:
-        json.dump(topics[-30:], f)
+def save_json(path, data):
+    with open(path, "w") as f:
+        json.dump(data, f)
+
+# ======================================================
+# NORMALIZATION (CRITICAL)
+# ======================================================
+def normalize_topic(text: str) -> str:
+    text = text.lower()
+    text = re.sub(r"[^a-z0-9\s]", "", text)
+    text = re.sub(r"\b(the|how|why|what|does|did|is|are)\b", "", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
 
 # ======================================================
 # CATEGORY COOLDOWNS
@@ -64,33 +75,19 @@ CATEGORY_COOLDOWNS = {
     "deep_ocean": 2
 }
 
-def load_category_cooldowns():
-    if not os.path.exists(COOLDOWN_FILE):
-        return {k: 0 for k in CATEGORY_COOLDOWNS}
-    with open(COOLDOWN_FILE, "r") as f:
-        return json.load(f)
-
-def save_category_cooldowns(cooldowns):
-    with open(COOLDOWN_FILE, "w") as f:
-        json.dump(cooldowns, f)
-
 def pick_category():
-    cooldowns = load_category_cooldowns()
+    cooldowns = load_json(COOLDOWN_FILE, {k:0 for k in CATEGORY_COOLDOWNS})
     available = [k for k,v in cooldowns.items() if v == 0]
-
     if not available:
         available = list(cooldowns.keys())
 
     chosen = random.choice(available)
 
-    # decrement others
     for k in cooldowns:
-        cooldowns[k] = max(0, cooldowns[k]-1)
-
-    # reset chosen
+        cooldowns[k] = max(0, cooldowns[k] - 1)
     cooldowns[chosen] = CATEGORY_COOLDOWNS[chosen]
-    save_category_cooldowns(cooldowns)
 
+    save_json(COOLDOWN_FILE, cooldowns)
     return chosen
 
 # ======================================================
@@ -147,8 +144,7 @@ def clean_text(text):
     text = re.sub(r"<[^>]+>", "", text)
     text = re.sub(r"\[[^\]]+\]", "", text)
     text = re.sub(r"\(.*?\)", "", text)
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 # ======================================================
 # FALLBACK IMAGE
@@ -162,29 +158,49 @@ def get_fallback():
 FALLBACK_IMAGE = get_fallback()
 
 # ======================================================
-# IMAGE FETCH
+# IMAGE FETCH WITH HARD DEDUP
 # ======================================================
 def fetch_image(query):
+    used_images = set(load_json(USED_IMAGES_FILE, []))
+
+    # ---------- PEXELS ----------
     try:
         r = requests.get(
             "https://api.pexels.com/v1/search",
             headers=PEXELS_HEADERS,
-            params={"query": query, "per_page": 1, "orientation": "portrait"},
+            params={"query": query, "per_page": 10, "orientation": "portrait"},
             timeout=10
         )
-        if r.status_code == 200 and r.json().get("photos"):
-            return requests.get(r.json()["photos"][0]["src"]["large2x"]).content
-    except: pass
+        if r.status_code == 200:
+            photos = r.json().get("photos", [])
+            random.shuffle(photos)
+            for p in photos:
+                img_id = f"pexels_{p['id']}"
+                if img_id not in used_images:
+                    used_images.add(img_id)
+                    save_json(USED_IMAGES_FILE, list(used_images))
+                    return requests.get(p["src"]["large2x"], timeout=10).content
+    except:
+        pass
 
+    # ---------- PIXABAY ----------
     try:
         r = requests.get(
             "https://pixabay.com/api/",
-            params={"key": PIXABAY_KEY,"q": query,"image_type":"photo","orientation":"vertical","per_page":3},
+            params={"key": PIXABAY_KEY,"q": query,"image_type":"photo","orientation":"vertical","per_page":10},
             timeout=10
         )
-        if r.status_code == 200 and r.json().get("hits"):
-            return requests.get(r.json()["hits"][0]["largeImageURL"]).content
-    except: pass
+        if r.status_code == 200:
+            hits = r.json().get("hits", [])
+            random.shuffle(hits)
+            for h in hits:
+                img_id = f"pixabay_{h['id']}"
+                if img_id not in used_images:
+                    used_images.add(img_id)
+                    save_json(USED_IMAGES_FILE, list(used_images))
+                    return requests.get(h["largeImageURL"], timeout=10).content
+    except:
+        pass
 
     return open(FALLBACK_IMAGE, "rb").read()
 
@@ -203,14 +219,14 @@ def loop_audio(audio, duration):
     if audio.duration >= duration:
         return audio.subclip(0, duration)
     loops = int(np.ceil(duration / audio.duration))
-    return concatenate_audioclips([audio] * loops).subclip(0, duration)
+    return concatenate_audioclips([audio]*loops).subclip(0, duration)
 
 # ======================================================
 # IMAGE PROCESSING
 # ======================================================
 def cinematic_image(raw):
-    raw_p = os.path.join(BASE_DIR, "raw.png")
-    out_p = os.path.join(BASE_DIR, "processed.png")
+    raw_p = os.path.join(BASE_DIR,"raw.png")
+    out_p = os.path.join(BASE_DIR,"processed.png")
     open(raw_p,"wb").write(raw)
 
     img = Image.open(raw_p).convert("RGB")
@@ -242,7 +258,6 @@ def cinematic_image(raw):
 # ======================================================
 def subtitle_clip(text, duration):
     words = clean_text(text).split()
-
     def make_frame(t):
         img = Image.new("RGB", VIDEO_SIZE, (0,0,0))
         d = ImageDraw.Draw(img)
@@ -263,24 +278,26 @@ def subtitle_clip(text, duration):
 # ======================================================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
-    used_topics = load_used_topics()
+    used_topics = load_json(USED_TOPICS_FILE, [])
 
     category_key = pick_category()
     category = TOPICS[category_key]
 
     topic = None
+    used_norm = [normalize_topic(t) for t in used_topics]
+
     for _ in range(6):
         candidate = client.models.generate_content(
             model="gemini-2.0-flash",
             contents=(
                 f"Give ONE real factual topic about {category['desc']}. "
-                f"Do NOT repeat these: {', '.join(used_topics[-15:])}. "
+                f"Do NOT repeat these or close variants: {', '.join(used_topics[-5:])}. "
                 f"Do NOT mention Antikythera."
             )
         ).text.strip()
 
-        lc = candidate.lower()
-        if lc not in used_topics and not any(b in lc for b in BANNED_TOPICS):
+        norm = normalize_topic(candidate)
+        if norm not in used_norm and not any(b in norm for b in BANNED_TOPICS):
             topic = candidate
             break
 
@@ -349,8 +366,8 @@ Category: {category['desc']}
         media_body=MediaFileUpload(out,resumable=True)
     ).execute()
 
-    used_topics.append(topic.lower())
-    save_used_topics(used_topics)
+    used_topics.append(normalize_topic(topic))
+    save_json(USED_TOPICS_FILE, used_topics)
 
     print(f"🚀 Uploaded | Category: {category_key} | Topic: {topic}")
 
