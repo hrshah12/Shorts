@@ -21,7 +21,7 @@ MAX_DURATION = 58.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ======================================================
-# ENV VARS
+# ENV
 # ======================================================
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
@@ -36,60 +36,54 @@ PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 # ======================================================
 # FILES
 # ======================================================
-USED_TOPICS_FILE = "used_topics.json"
 USED_IMAGES_FILE = "used_images.json"
-COOLDOWN_FILE = "category_cooldowns.json"
+FALLBACK_IMAGE = "fallback.jpg"
 
 # ======================================================
-# HELPERS
+# UTIL
 # ======================================================
-def load_json(path, default):
-    if not os.path.exists(path):
-        return default
-    with open(path, "r") as f:
-        return json.load(f)
-
-def save_json(path, data):
-    with open(path, "w") as f:
-        json.dump(data, f)
-
 def clean_text(t):
     t = re.sub(r"<[^>]+>", "", t)
     t = re.sub(r"\[[^\]]+\]", "", t)
     t = re.sub(r"\(.*?\)", "", t)
     return re.sub(r"\s+", " ", t).strip()
 
+def extract_json(text):
+    match = re.search(r"\{.*\}", text, re.S)
+    if not match:
+        return None
+    try:
+        return json.loads(match.group())
+    except:
+        return None
+
 # ======================================================
 # CATEGORIES
 # ======================================================
 TOPICS = {
-    "deep_ocean": {
-        "desc": "deep ocean pressure abyssal zone bioluminescence survival",
-        "bias": "cinematic underwater deep sea abyssal"
-    },
-    "human_body": {
-        "desc": "human body biology organs nervous system",
-        "bias": "microscopic medical macro anatomy"
+    "history": {
+        "desc": "real historical events, wars, inventions",
+        "bias": "historical archive documentary"
     },
     "engineering": {
-        "desc": "complex human engineering infrastructure machines",
-        "bias": "cinematic engineering industrial macro"
+        "desc": "engineering marvels machines infrastructure",
+        "bias": "engineering industrial cinematic"
     },
-    "history": {
-        "desc": "ancient human history lost technology civilization",
-        "bias": "historical ruins excavation artifact"
+    "human_body": {
+        "desc": "human body biology organs systems",
+        "bias": "microscopic anatomy medical"
     },
-    "wars": {
-        "desc": "real wars history causes consequences battles",
-        "bias": "historical war archive battlefield"
+    "deep_ocean": {
+        "desc": "deep ocean abyss pressure bioluminescence",
+        "bias": "underwater deep sea cinematic"
     }
 }
 
 # ======================================================
-# IMAGE FETCH (ZERO REPEAT)
+# IMAGE FETCH (NO REPEAT)
 # ======================================================
 def fetch_image(query):
-    used = set(load_json(USED_IMAGES_FILE, []))
+    used = set(json.load(open(USED_IMAGES_FILE))) if os.path.exists(USED_IMAGES_FILE) else set()
 
     try:
         r = requests.get(
@@ -102,7 +96,7 @@ def fetch_image(query):
             pid = f"pexels_{p['id']}"
             if pid not in used:
                 used.add(pid)
-                save_json(USED_IMAGES_FILE, list(used))
+                json.dump(list(used), open(USED_IMAGES_FILE, "w"))
                 return requests.get(p["src"]["large2x"]).content
     except:
         pass
@@ -117,12 +111,12 @@ def fetch_image(query):
             pid = f"pixabay_{h['id']}"
             if pid not in used:
                 used.add(pid)
-                save_json(USED_IMAGES_FILE, list(used))
+                json.dump(list(used), open(USED_IMAGES_FILE, "w"))
                 return requests.get(h["largeImageURL"]).content
     except:
         pass
 
-    return open("fallback.jpg", "rb").read()
+    return open(FALLBACK_IMAGE, "rb").read()
 
 # ======================================================
 # VOICE
@@ -149,13 +143,11 @@ def cinematic_image(raw):
         img = img.crop((0, (h - nh) // 2, w, (h + nh) // 2))
 
     img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
-    img = ImageEnhance.Contrast(img).enhance(1.4)
-    img = ImageEnhance.Color(img).enhance(0.7)
     img.save("processed.png")
     return "processed.png"
 
 # ======================================================
-# SUBTITLES (LOWER THIRD SAFE)
+# SUBTITLES (LOWER THIRD)
 # ======================================================
 def subtitle_clip(text, duration):
     words = clean_text(text).split()
@@ -164,39 +156,71 @@ def subtitle_clip(text, duration):
         img = Image.new("RGB", VIDEO_SIZE, (0, 0, 0))
         d = ImageDraw.Draw(img)
         font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 85)
-
         idx = min(int(t / duration * len(words)), len(words) - 1)
         word = words[idx].upper()
         w = d.textbbox((0, 0), word, font=font)[2]
         x = (VIDEO_SIZE[0] - w) // 2
         y = int(VIDEO_SIZE[1] * 0.65)
-
         d.text((x + 4, y + 4), word, font=font, fill=(0, 0, 0))
         d.text((x, y), word, font=font, fill=(255, 255, 255))
         return np.array(img)
 
-    return VideoClip(make_frame, duration=duration).fx(
-        vfx.mask_color, color=[0, 0, 0], thr=10
-    )
+    return VideoClip(make_frame, duration=duration).fx(vfx.mask_color, color=[0, 0, 0], thr=10)
 
 # ======================================================
-# SAFE GEMINI SCRIPT GENERATION
+# SCRIPT GENERATOR (BULLETPROOF)
 # ======================================================
-def get_valid_script(client, prompt):
+def get_script(client, topic, category):
+    prompt = f"""
+Return ONLY valid JSON inside {{ }}.
+
+Structure:
+{{
+  "title": "...",
+  "description": "...",
+  "scenes": [
+    {{
+      "narration": "...",
+      "keywords": ["..."]
+    }}
+  ]
+}}
+
+Rules:
+- Educational documentary
+- No numbering
+- No lists
+- No meta text
+
+Topic: {topic}
+Category: {category}
+"""
+
     for _ in range(4):
-        res = client.models.generate_content(
+        raw = client.models.generate_content(
             model="gemini-2.0-flash",
             contents=prompt
-        ).text.strip()
+        ).text
 
-        try:
-            data = json.loads(res)
-            if isinstance(data, dict) and "scenes" in data and isinstance(data["scenes"], list):
-                return data
-        except:
-            pass
+        data = extract_json(raw)
+        if isinstance(data, dict) and "scenes" in data and isinstance(data["scenes"], list):
+            return data
 
-    raise RuntimeError("❌ Gemini failed to return valid JSON with scenes")
+    # ---------- FALLBACK ----------
+    return {
+        "title": topic,
+        "description": f"A short documentary about {topic}.",
+        "scenes": [
+            {
+                "narration": f"{topic} changed the course of history.",
+                "keywords": [topic, category]
+            },
+            {
+                "narration": "Its impact is still felt today.",
+                "keywords": ["historical impact"]
+            }
+        ]
+    }
 
 # ======================================================
 # MAIN
@@ -209,26 +233,10 @@ async def run():
 
     topic = client.models.generate_content(
         model="gemini-2.0-flash",
-        contents=f"Give ONE real factual topic about {category['desc']}."
+        contents=f"Give one factual documentary topic about {category['desc']}."
     ).text.strip()
 
-    prompt = f"""
-You are a professional documentary filmmaker.
-
-RULES:
-- Educational only
-- No lists
-- No numbering
-- narration = spoken words
-- keywords = visual search terms
-
-Topic: {topic}
-Category: {category['desc']}
-
-Return strict JSON.
-"""
-
-    data = get_valid_script(client, prompt)
+    data = get_script(client, topic, category["desc"])
 
     clips = []
     for i, scene in enumerate(data["scenes"]):
@@ -239,7 +247,6 @@ Return strict JSON.
         img = cinematic_image(fetch_image(category["bias"] + " " + " ".join(scene["keywords"])))
         base = ImageClip(img).set_duration(audio.duration)
         subs = subtitle_clip(scene["narration"], audio.duration)
-
         clips.append(CompositeVideoClip([base, subs]).set_audio(audio))
 
     video = concatenate_videoclips(clips, method="compose")
@@ -256,7 +263,7 @@ Return strict JSON.
         body={
             "snippet": {
                 "title": "🧠 " + data["title"],
-                "description": data["description"] + "\n\n#shorts #education #science",
+                "description": data["description"] + "\n\n#shorts #education",
                 "categoryId": "28"
             },
             "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
