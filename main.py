@@ -44,7 +44,7 @@ COOLDOWN_FILE = "category_cooldowns.json"
 BANNED_TERMS = {"antikythera", "antikythera mechanism"}
 
 # ======================================================
-# JSON HELPERS
+# UTILITIES
 # ======================================================
 def load_json(path, default):
     if not os.path.exists(path):
@@ -57,7 +57,7 @@ def save_json(path, data):
         json.dump(data, f)
 
 # ======================================================
-# SEMANTIC EMBEDDINGS
+# SEMANTIC DEDUP
 # ======================================================
 def embed_text(text):
     res = client.models.embed_content(
@@ -66,22 +66,21 @@ def embed_text(text):
     )
     return res.embeddings[0].values
 
-def cosine_similarity(a, b):
+def cosine(a, b):
     dot = sum(x*y for x,y in zip(a,b))
-    mag_a = math.sqrt(sum(x*x for x in a))
-    mag_b = math.sqrt(sum(x*x for x in b))
-    return dot / (mag_a * mag_b + 1e-8)
+    mag = math.sqrt(sum(x*x for x in a)) * math.sqrt(sum(y*y for y in b))
+    return dot / (mag + 1e-8)
 
-def is_semantic_duplicate(text, threshold=0.88):
+def is_duplicate_topic(text, threshold=0.88):
     used = load_json(USED_EMBED_FILE, [])
     vec = embed_text(text)
 
     for old in used:
-        if cosine_similarity(vec, old) > threshold:
+        if cosine(vec, old) > threshold:
             return True
 
     used.append(vec)
-    save_json(USED_EMBED_FILE, used[-200:])
+    save_json(USED_EMBED_FILE, used[-300:])
     return False
 
 # ======================================================
@@ -114,7 +113,7 @@ TOPICS = {
     },
     "war": {
         "desc": "historical wars causes battles consequences",
-        "bias": "historical battlefield archive"
+        "bias": "historical battlefield archive soldiers"
     }
 }
 
@@ -126,12 +125,11 @@ def pick_category():
     for k in cd:
         cd[k] = max(0, cd[k]-1)
     cd[chosen] = CATEGORY_COOLDOWNS[chosen]
-
     save_json(COOLDOWN_FILE, cd)
     return chosen
 
 # ======================================================
-# TEXT CLEANING
+# TEXT CLEAN
 # ======================================================
 def clean_text(text):
     text = re.sub(r"<[^>]+>", "", text)
@@ -140,7 +138,7 @@ def clean_text(text):
     return re.sub(r"\s+", " ", text).strip()
 
 # ======================================================
-# IMAGE FETCH (ZERO REPEAT)
+# IMAGE FETCH (HARD DEDUP)
 # ======================================================
 def fetch_image(query):
     used = set(load_json(USED_IMAGES_FILE, []))
@@ -149,7 +147,7 @@ def fetch_image(query):
         r = requests.get(
             "https://api.pexels.com/v1/search",
             headers=PEXELS_HEADERS,
-            params={"query": query, "per_page": 15, "orientation": "portrait"},
+            params={"query": query, "per_page": 20, "orientation": "portrait"},
             timeout=10
         )
         for p in r.json().get("photos", []):
@@ -163,7 +161,7 @@ def fetch_image(query):
     try:
         r = requests.get(
             "https://pixabay.com/api/",
-            params={"key": PIXABAY_KEY,"q": query,"per_page":15,"orientation":"vertical"},
+            params={"key": PIXABAY_KEY,"q": query,"per_page":20,"orientation":"vertical"},
             timeout=10
         )
         for h in r.json().get("hits", []):
@@ -175,8 +173,7 @@ def fetch_image(query):
     except: pass
 
     img = Image.new("RGB", VIDEO_SIZE, (10,10,10))
-    buf = np.array(img).tobytes()
-    return buf
+    return np.array(img).tobytes()
 
 # ======================================================
 # VOICE
@@ -214,10 +211,10 @@ def subtitle_clip(text, duration):
     return VideoClip(frame,duration=duration).fx(vfx.mask_color,[0,0,0])
 
 # ======================================================
-# SAFE JSON PARSE (CRITICAL)
+# GEMINI SAFE JSON
 # ======================================================
-def safe_json_from_gemini(prompt, retries=4):
-    for i in range(retries):
+def get_valid_script(prompt, retries=5):
+    for _ in range(retries):
         raw = client.models.generate_content(
             model="gemini-2.0-flash",
             contents=prompt
@@ -227,22 +224,28 @@ def safe_json_from_gemini(prompt, retries=4):
             time.sleep(1)
             continue
 
-        raw = raw.strip()
-        raw = raw.replace("```json", "").replace("```", "").strip()
+        raw = raw.replace("```json","").replace("```","").strip()
 
         try:
             data = json.loads(raw)
-            if isinstance(data, list):
-                return {
-                    "title": "Untitled Documentary",
-                    "description": "An educational short.",
-                    "scenes": data
-                }
-            return data
-        except json.JSONDecodeError:
+        except:
             time.sleep(1)
+            continue
 
-    raise RuntimeError("❌ Gemini JSON failed after retries")
+        # HARD NORMALIZATION
+        if isinstance(data, list):
+            return {
+                "title": "Untitled Documentary",
+                "description": "An educational short.",
+                "scenes": data
+            }
+
+        if "scenes" not in data or not isinstance(data["scenes"], list):
+            continue
+
+        return data
+
+    raise RuntimeError("❌ Gemini failed to return valid scenes")
 
 # ======================================================
 # MAIN
@@ -252,7 +255,7 @@ async def run():
     meta = TOPICS[category]
 
     topic = None
-    for _ in range(10):
+    for _ in range(12):
         t = client.models.generate_content(
             model="gemini-2.0-flash",
             contents=f"Give ONE real factual topic about {meta['desc']}."
@@ -260,12 +263,12 @@ async def run():
 
         if any(b in t for b in BANNED_TERMS):
             continue
-        if not is_semantic_duplicate(t):
+        if not is_duplicate_topic(t):
             topic = t
             break
 
     if not topic:
-        raise RuntimeError("❌ Topic pool exhausted")
+        raise RuntimeError("❌ Topic exhausted")
 
     prompt = f"""
 Return JSON ONLY.
@@ -276,13 +279,13 @@ Keywords = visual search terms.
 Topic: {topic}
 """
 
-    data = safe_json_from_gemini(prompt)
+    data = get_valid_script(prompt)
 
     clips=[]
     for i,s in enumerate(data["scenes"]):
-        a = f"scene_{i}.mp3"
-        await generate_voice(s["narration"], a)
-        audio = AudioFileClip(a)
+        audio_path = f"scene_{i}.mp3"
+        await generate_voice(s["narration"], audio_path)
+        audio = AudioFileClip(audio_path)
 
         img = cinematic_image(fetch_image(meta["bias"]+" "+" ".join(s["keywords"])))
         base = ImageClip(img).set_duration(audio.duration)
@@ -310,7 +313,7 @@ Topic: {topic}
         media_body=MediaFileUpload(out,resumable=True)
     ).execute()
 
-    print("🚀 Uploaded:", topic)
+    print(f"🚀 Uploaded | Category: {category} | Topic: {topic}")
 
 if __name__ == "__main__":
     asyncio.run(run())
