@@ -37,14 +37,10 @@ PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 # ======================================================
 # MEMORY FILES
 # ======================================================
-USED_TOPICS_FILE = "used_topics.json"
 USED_EMBED_FILE = "used_embeddings.json"
 USED_IMAGES_FILE = "used_images.json"
 COOLDOWN_FILE = "category_cooldowns.json"
 
-# ======================================================
-# BANS
-# ======================================================
 BANNED_TERMS = {"antikythera", "antikythera mechanism"}
 
 # ======================================================
@@ -61,9 +57,9 @@ def save_json(path, data):
         json.dump(data, f)
 
 # ======================================================
-# SEMANTIC EMBEDDINGS
+# SEMANTIC EMBEDDINGS (REAL DEDUP)
 # ======================================================
-def embed_text(text: str):
+def embed_text(text):
     res = client.models.embed_content(
         model="models/embedding-001",
         contents=text
@@ -77,15 +73,15 @@ def cosine_similarity(a, b):
     return dot / (mag_a * mag_b + 1e-8)
 
 def is_semantic_duplicate(text, threshold=0.88):
-    embeds = load_json(USED_EMBED_FILE, [])
+    used = load_json(USED_EMBED_FILE, [])
     vec = embed_text(text)
 
-    for e in embeds:
-        if cosine_similarity(vec, e) > threshold:
+    for old in used:
+        if cosine_similarity(vec, old) > threshold:
             return True
 
-    embeds.append(vec)
-    save_json(USED_EMBED_FILE, embeds[-100:])
+    used.append(vec)
+    save_json(USED_EMBED_FILE, used[-100:])
     return False
 
 # ======================================================
@@ -101,24 +97,24 @@ CATEGORY_COOLDOWNS = {
 
 TOPICS = {
     "deep_ocean": {
-        "desc": "deep ocean pressure abyssal zone bioluminescence",
-        "bias": "cinematic underwater deep sea submarine abyssal"
+        "desc": "deep ocean abyssal pressure bioluminescence",
+        "bias": "cinematic underwater deep sea submarine"
     },
     "human_body": {
-        "desc": "human body biology organs nervous system",
-        "bias": "microscopic medical macro human anatomy cells"
+        "desc": "human body biology nervous system",
+        "bias": "microscopic medical anatomy cells"
     },
     "engineering": {
-        "desc": "complex human engineering infrastructure machines",
-        "bias": "cinematic engineering macro industrial machinery"
+        "desc": "human engineering infrastructure machines",
+        "bias": "industrial engineering macro machinery"
     },
     "history": {
-        "desc": "ancient history lost technology civilizations",
-        "bias": "archaeology excavation ruins artifact macro"
+        "desc": "ancient history lost technology",
+        "bias": "archaeology ruins artifacts"
     },
     "war": {
         "desc": "historical wars causes battles consequences",
-        "bias": "historical battlefield archive documentary"
+        "bias": "historical battlefield archive"
     }
 }
 
@@ -144,12 +140,11 @@ def clean_text(text):
     return re.sub(r"\s+", " ", text).strip()
 
 # ======================================================
-# IMAGE FETCH (HARD DEDUP)
+# IMAGE FETCH — ZERO REPEAT
 # ======================================================
 def fetch_image(query):
     used = set(load_json(USED_IMAGES_FILE, []))
 
-    # PEXELS
     try:
         r = requests.get(
             "https://api.pexels.com/v1/search",
@@ -165,7 +160,6 @@ def fetch_image(query):
                 return requests.get(p["src"]["large2x"]).content
     except: pass
 
-    # PIXABAY
     try:
         r = requests.get(
             "https://pixabay.com/api/",
@@ -180,7 +174,8 @@ def fetch_image(query):
                 return requests.get(h["largeImageURL"]).content
     except: pass
 
-    return Image.new("RGB", VIDEO_SIZE, (10,10,10)).tobytes()
+    img = Image.new("RGB", VIDEO_SIZE, (10,10,10))
+    return img.tobytes()
 
 # ======================================================
 # VOICE
@@ -194,14 +189,15 @@ async def generate_voice(text, out):
 # VIDEO HELPERS
 # ======================================================
 def cinematic_image(raw):
-    p = os.path.join(BASE_DIR, "img.png")
-    open(p,"wb").write(raw)
-    img = Image.open(p).convert("RGB").resize(VIDEO_SIZE)
-    img.save(p)
-    return p
+    path = os.path.join(BASE_DIR, "img.png")
+    open(path,"wb").write(raw)
+    img = Image.open(path).convert("RGB").resize(VIDEO_SIZE)
+    img.save(path)
+    return path
 
 def subtitle_clip(text, duration):
     words = clean_text(text).split()
+
     def frame(t):
         img = Image.new("RGB", VIDEO_SIZE, (0,0,0))
         d = ImageDraw.Draw(img)
@@ -214,21 +210,22 @@ def subtitle_clip(text, duration):
         d.text((x+5,y+5),w,font=f,fill=(20,20,20))
         d.text((x,y),w,font=f,fill=(255,255,255))
         return np.array(img)
+
     return VideoClip(frame,duration=duration).fx(vfx.mask_color,[0,0,0])
 
 # ======================================================
 # MAIN
 # ======================================================
 async def run():
-    category_key = pick_category()
-    cat = TOPICS[category_key]
+    category = pick_category()
+    meta = TOPICS[category]
 
-    # -------- Topic generation with semantic guard --------
+    # ---------- Topic ----------
     topic = None
     for _ in range(10):
         t = client.models.generate_content(
             model="gemini-2.0-flash",
-            contents=f"Give ONE real factual topic about {cat['desc']}."
+            contents=f"Give ONE real factual topic about {meta['desc']}."
         ).text.strip().lower()
 
         if any(b in t for b in BANNED_TERMS):
@@ -240,21 +237,33 @@ async def run():
     if not topic:
         raise RuntimeError("Topic exhausted")
 
-    # -------- Script --------
+    # ---------- Script ----------
     prompt = f"""
 Educational documentary.
 No fiction. No horror.
-Narration only.
+
+Return JSON ONLY.
+Narration = spoken words.
+Keywords = visual search terms.
 
 Topic: {topic}
 """
-    data = json.loads(
-        client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=prompt,
-            config={"response_mime_type":"application/json"}
-        ).text
-    )
+    raw = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=prompt
+    ).text
+
+    parsed = json.loads(raw)
+
+    # 🔥 HARD NORMALIZATION FIX
+    if isinstance(parsed, list):
+        data = {
+            "title": topic.title(),
+            "description": f"An educational short about {topic}.",
+            "scenes": parsed
+        }
+    else:
+        data = parsed
 
     clips=[]
     for i,s in enumerate(data["scenes"]):
@@ -262,16 +271,14 @@ Topic: {topic}
         await generate_voice(s["narration"], a)
         audio = AudioFileClip(a)
 
-        img = cinematic_image(fetch_image(cat["bias"]+" "+" ".join(s["keywords"])))
+        img = cinematic_image(fetch_image(meta["bias"]+" "+" ".join(s["keywords"])))
         base = ImageClip(img).set_duration(audio.duration)
         subs = subtitle_clip(s["narration"], audio.duration)
 
         clips.append(CompositeVideoClip([base,subs]).set_audio(audio))
 
-    video = concatenate_videoclips(clips)
-    video = video.subclip(0, min(video.duration, MAX_DURATION))
+    video = concatenate_videoclips(clips).subclip(0, MAX_DURATION)
     out = "shorts_final.mp4"
-
     video.write_videofile(out, fps=FPS, bitrate=BITRATE)
 
     creds = pickle.loads(base64.b64decode(TOKEN_JSON))
@@ -290,7 +297,7 @@ Topic: {topic}
         media_body=MediaFileUpload(out,resumable=True)
     ).execute()
 
-    print("🚀 UPLOADED:", topic)
+    print("🚀 Uploaded:", topic)
 
 if __name__ == "__main__":
     asyncio.run(run())
