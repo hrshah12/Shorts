@@ -1,4 +1,4 @@
-import os, json, asyncio, random, requests, numpy as np, re, math
+import os, json, asyncio, random, requests, numpy as np, re, math, time
 import base64, pickle
 from google import genai
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
@@ -12,7 +12,7 @@ from googleapiclient.http import MediaFileUpload
 import edge_tts
 
 # ======================================================
-# GLOBAL SETTINGS — SHORTS ONLY
+# GLOBAL SETTINGS
 # ======================================================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
@@ -44,7 +44,7 @@ COOLDOWN_FILE = "category_cooldowns.json"
 BANNED_TERMS = {"antikythera", "antikythera mechanism"}
 
 # ======================================================
-# HELPERS
+# JSON HELPERS
 # ======================================================
 def load_json(path, default):
     if not os.path.exists(path):
@@ -57,7 +57,7 @@ def save_json(path, data):
         json.dump(data, f)
 
 # ======================================================
-# SEMANTIC EMBEDDINGS (REAL DEDUP)
+# SEMANTIC EMBEDDINGS
 # ======================================================
 def embed_text(text):
     res = client.models.embed_content(
@@ -81,7 +81,7 @@ def is_semantic_duplicate(text, threshold=0.88):
             return True
 
     used.append(vec)
-    save_json(USED_EMBED_FILE, used[-100:])
+    save_json(USED_EMBED_FILE, used[-200:])
     return False
 
 # ======================================================
@@ -140,7 +140,7 @@ def clean_text(text):
     return re.sub(r"\s+", " ", text).strip()
 
 # ======================================================
-# IMAGE FETCH — ZERO REPEAT
+# IMAGE FETCH (ZERO REPEAT)
 # ======================================================
 def fetch_image(query):
     used = set(load_json(USED_IMAGES_FILE, []))
@@ -157,7 +157,7 @@ def fetch_image(query):
             if pid not in used:
                 used.add(pid)
                 save_json(USED_IMAGES_FILE, list(used))
-                return requests.get(p["src"]["large2x"]).content
+                return requests.get(p["src"]["large2x"], timeout=10).content
     except: pass
 
     try:
@@ -171,11 +171,12 @@ def fetch_image(query):
             if pid not in used:
                 used.add(pid)
                 save_json(USED_IMAGES_FILE, list(used))
-                return requests.get(h["largeImageURL"]).content
+                return requests.get(h["largeImageURL"], timeout=10).content
     except: pass
 
     img = Image.new("RGB", VIDEO_SIZE, (10,10,10))
-    return img.tobytes()
+    buf = np.array(img).tobytes()
+    return buf
 
 # ======================================================
 # VOICE
@@ -189,11 +190,10 @@ async def generate_voice(text, out):
 # VIDEO HELPERS
 # ======================================================
 def cinematic_image(raw):
-    path = os.path.join(BASE_DIR, "img.png")
-    open(path,"wb").write(raw)
-    img = Image.open(path).convert("RGB").resize(VIDEO_SIZE)
-    img.save(path)
-    return path
+    p = os.path.join(BASE_DIR, "img.png")
+    open(p,"wb").write(raw)
+    Image.open(p).convert("RGB").resize(VIDEO_SIZE).save(p)
+    return p
 
 def subtitle_clip(text, duration):
     words = clean_text(text).split()
@@ -214,13 +214,43 @@ def subtitle_clip(text, duration):
     return VideoClip(frame,duration=duration).fx(vfx.mask_color,[0,0,0])
 
 # ======================================================
+# SAFE JSON PARSE (CRITICAL)
+# ======================================================
+def safe_json_from_gemini(prompt, retries=4):
+    for i in range(retries):
+        raw = client.models.generate_content(
+            model="gemini-2.0-flash",
+            contents=prompt
+        ).text
+
+        if not raw or not raw.strip():
+            time.sleep(1)
+            continue
+
+        raw = raw.strip()
+        raw = raw.replace("```json", "").replace("```", "").strip()
+
+        try:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                return {
+                    "title": "Untitled Documentary",
+                    "description": "An educational short.",
+                    "scenes": data
+                }
+            return data
+        except json.JSONDecodeError:
+            time.sleep(1)
+
+    raise RuntimeError("❌ Gemini JSON failed after retries")
+
+# ======================================================
 # MAIN
 # ======================================================
 async def run():
     category = pick_category()
     meta = TOPICS[category]
 
-    # ---------- Topic ----------
     topic = None
     for _ in range(10):
         t = client.models.generate_content(
@@ -235,35 +265,18 @@ async def run():
             break
 
     if not topic:
-        raise RuntimeError("Topic exhausted")
+        raise RuntimeError("❌ Topic pool exhausted")
 
-    # ---------- Script ----------
     prompt = f"""
-Educational documentary.
-No fiction. No horror.
-
 Return JSON ONLY.
+Educational documentary.
 Narration = spoken words.
 Keywords = visual search terms.
 
 Topic: {topic}
 """
-    raw = client.models.generate_content(
-        model="gemini-2.0-flash",
-        contents=prompt
-    ).text
 
-    parsed = json.loads(raw)
-
-    # 🔥 HARD NORMALIZATION FIX
-    if isinstance(parsed, list):
-        data = {
-            "title": topic.title(),
-            "description": f"An educational short about {topic}.",
-            "scenes": parsed
-        }
-    else:
-        data = parsed
+    data = safe_json_from_gemini(prompt)
 
     clips=[]
     for i,s in enumerate(data["scenes"]):
