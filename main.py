@@ -21,7 +21,7 @@ MAX_DURATION = 58.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ======================================================
-# ENV VARS
+# ENV
 # ======================================================
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
@@ -35,7 +35,7 @@ client = genai.Client(api_key=GEMINI_KEY)
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
 # ======================================================
-# MEMORY FILES
+# MEMORY
 # ======================================================
 USED_EMBED_FILE = "used_embeddings.json"
 USED_IMAGES_FILE = "used_images.json"
@@ -44,7 +44,7 @@ COOLDOWN_FILE = "category_cooldowns.json"
 BANNED_TERMS = {"antikythera", "antikythera mechanism"}
 
 # ======================================================
-# UTILITIES
+# HELPERS
 # ======================================================
 def load_json(path, default):
     if not os.path.exists(path):
@@ -112,7 +112,7 @@ TOPICS = {
         "bias": "archaeology ruins artifacts"
     },
     "war": {
-        "desc": "historical wars causes battles consequences",
+        "desc": "historical wars causes battles consequences india world",
         "bias": "historical battlefield archive soldiers"
     }
 }
@@ -121,7 +121,6 @@ def pick_category():
     cd = load_json(COOLDOWN_FILE, {k:0 for k in CATEGORY_COOLDOWNS})
     available = [k for k,v in cd.items() if v == 0] or list(cd.keys())
     chosen = random.choice(available)
-
     for k in cd:
         cd[k] = max(0, cd[k]-1)
     cd[chosen] = CATEGORY_COOLDOWNS[chosen]
@@ -138,7 +137,7 @@ def clean_text(text):
     return re.sub(r"\s+", " ", text).strip()
 
 # ======================================================
-# IMAGE FETCH (HARD DEDUP)
+# IMAGE FETCH (DEDUP)
 # ======================================================
 def fetch_image(query):
     used = set(load_json(USED_IMAGES_FILE, []))
@@ -211,41 +210,36 @@ def subtitle_clip(text, duration):
     return VideoClip(frame,duration=duration).fx(vfx.mask_color,[0,0,0])
 
 # ======================================================
-# GEMINI SAFE JSON
+# SCENE GENERATION (SAFE)
 # ======================================================
-def get_valid_script(prompt, retries=5):
-    for _ in range(retries):
-        raw = client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=prompt
-        ).text
+def generate_scenes(topic, category_desc):
+    prompt = f"""
+Give 6 short documentary narration lines (1 sentence each).
+Educational. Real facts only.
+No formatting. No numbering.
 
-        if not raw or not raw.strip():
-            time.sleep(1)
-            continue
+Topic: {topic}
+Context: {category_desc}
+"""
 
-        raw = raw.replace("```json","").replace("```","").strip()
+    text = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=prompt
+    ).text.strip()
 
-        try:
-            data = json.loads(raw)
-        except:
-            time.sleep(1)
-            continue
+    lines = [clean_text(l) for l in text.split("\n") if len(l.strip()) > 15]
 
-        # HARD NORMALIZATION
-        if isinstance(data, list):
-            return {
-                "title": "Untitled Documentary",
-                "description": "An educational short.",
-                "scenes": data
-            }
+    scenes = []
+    for l in lines[:6]:
+        scenes.append({
+            "narration": l,
+            "keywords": l.lower().split()[:6]
+        })
 
-        if "scenes" not in data or not isinstance(data["scenes"], list):
-            continue
+    if len(scenes) < 3:
+        raise RuntimeError("❌ Scene generation too weak")
 
-        return data
-
-    raise RuntimeError("❌ Gemini failed to return valid scenes")
+    return scenes
 
 # ======================================================
 # MAIN
@@ -270,19 +264,10 @@ async def run():
     if not topic:
         raise RuntimeError("❌ Topic exhausted")
 
-    prompt = f"""
-Return JSON ONLY.
-Educational documentary.
-Narration = spoken words.
-Keywords = visual search terms.
-
-Topic: {topic}
-"""
-
-    data = get_valid_script(prompt)
+    scenes = generate_scenes(topic, meta["desc"])
 
     clips=[]
-    for i,s in enumerate(data["scenes"]):
+    for i,s in enumerate(scenes):
         audio_path = f"scene_{i}.mp3"
         await generate_voice(s["narration"], audio_path)
         audio = AudioFileClip(audio_path)
@@ -304,8 +289,8 @@ Topic: {topic}
         part="snippet,status",
         body={
             "snippet":{
-                "title":"🧠 "+data["title"],
-                "description":data["description"]+"\n#shorts #education #science",
+                "title":"🧠 "+topic.title(),
+                "description":"Educational documentary short\n#shorts #history #science",
                 "categoryId":"28"
             },
             "status":{"privacyStatus":"public","selfDeclaredMadeForKids":False}
