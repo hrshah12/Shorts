@@ -33,14 +33,11 @@ if not GEMINI_KEY or not TOKEN_JSON:
 
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
 
-# ======================================================
-# FILES
-# ======================================================
 USED_IMAGES_FILE = "used_images.json"
 FALLBACK_IMAGE = "fallback.jpg"
 
 # ======================================================
-# UTIL
+# HELPERS
 # ======================================================
 def clean_text(t):
     t = re.sub(r"<[^>]+>", "", t)
@@ -62,8 +59,8 @@ def extract_json(text):
 # ======================================================
 TOPICS = {
     "history": {
-        "desc": "real historical events, wars, inventions",
-        "bias": "historical archive documentary"
+        "desc": "real historical events wars civilizations",
+        "bias": "historical archive documentary war"
     },
     "engineering": {
         "desc": "engineering marvels machines infrastructure",
@@ -80,7 +77,7 @@ TOPICS = {
 }
 
 # ======================================================
-# IMAGE FETCH (NO REPEAT)
+# IMAGE FETCH (DEDUPED)
 # ======================================================
 def fetch_image(query):
     used = set(json.load(open(USED_IMAGES_FILE))) if os.path.exists(USED_IMAGES_FILE) else set()
@@ -123,7 +120,12 @@ def fetch_image(query):
 # ======================================================
 async def generate_voice(text, out):
     clean = clean_text(text).replace(". ", ".\n")
-    tts = edge_tts.Communicate(clean, voice="en-US-GuyNeural", rate="+16%", pitch="-4Hz")
+    tts = edge_tts.Communicate(
+        clean,
+        voice="en-US-GuyNeural",
+        rate="+16%",
+        pitch="-4Hz"
+    )
     await tts.save(out)
 
 # ======================================================
@@ -155,7 +157,9 @@ def subtitle_clip(text, duration):
     def make_frame(t):
         img = Image.new("RGB", VIDEO_SIZE, (0, 0, 0))
         d = ImageDraw.Draw(img)
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 85)
+        font = ImageFont.truetype(
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 85
+        )
         idx = min(int(t / duration * len(words)), len(words) - 1)
         word = words[idx].upper()
         w = d.textbbox((0, 0), word, font=font)[2]
@@ -165,60 +169,53 @@ def subtitle_clip(text, duration):
         d.text((x, y), word, font=font, fill=(255, 255, 255))
         return np.array(img)
 
-    return VideoClip(make_frame, duration=duration).fx(vfx.mask_color, color=[0, 0, 0], thr=10)
+    return VideoClip(make_frame, duration=duration).fx(
+        vfx.mask_color, color=[0, 0, 0], thr=10
+    )
 
 # ======================================================
-# SCRIPT GENERATOR (BULLETPROOF)
+# AUDIO LOOP
+# ======================================================
+def loop_audio(audio, duration):
+    if audio.duration >= duration:
+        return audio.subclip(0, duration)
+    loops = int(np.ceil(duration / audio.duration))
+    return concatenate_audioclips([audio] * loops).subclip(0, duration)
+
+# ======================================================
+# SCRIPT (SAFE)
 # ======================================================
 def get_script(client, topic, category):
     prompt = f"""
-Return ONLY valid JSON inside {{ }}.
+Return ONLY valid JSON.
 
 Structure:
-{{
-  "title": "...",
-  "description": "...",
-  "scenes": [
-    {{
-      "narration": "...",
-      "keywords": ["..."]
-    }}
-  ]
-}}
+{{"title":"","description":"","scenes":[{{"narration":"","keywords":[]}}]}}
 
 Rules:
-- Educational documentary
+- Documentary style
 - No numbering
 - No lists
-- No meta text
+- No meta commentary
 
 Topic: {topic}
 Category: {category}
 """
-
     for _ in range(4):
         raw = client.models.generate_content(
             model="gemini-2.0-flash",
             contents=prompt
         ).text
-
         data = extract_json(raw)
-        if isinstance(data, dict) and "scenes" in data and isinstance(data["scenes"], list):
+        if isinstance(data, dict) and isinstance(data.get("scenes"), list):
             return data
 
-    # ---------- FALLBACK ----------
     return {
         "title": topic,
         "description": f"A short documentary about {topic}.",
         "scenes": [
-            {
-                "narration": f"{topic} changed the course of history.",
-                "keywords": [topic, category]
-            },
-            {
-                "narration": "Its impact is still felt today.",
-                "keywords": ["historical impact"]
-            }
+            {"narration": f"{topic} reshaped history.", "keywords": [topic]},
+            {"narration": "Its impact continues today.", "keywords": ["impact"]}
         ]
     }
 
@@ -244,16 +241,38 @@ async def run():
         await generate_voice(scene["narration"], audio_p)
         audio = AudioFileClip(audio_p)
 
-        img = cinematic_image(fetch_image(category["bias"] + " " + " ".join(scene["keywords"])))
+        img = cinematic_image(
+            fetch_image(category["bias"] + " " + " ".join(scene["keywords"]))
+        )
         base = ImageClip(img).set_duration(audio.duration)
         subs = subtitle_clip(scene["narration"], audio.duration)
+
         clips.append(CompositeVideoClip([base, subs]).set_audio(audio))
 
     video = concatenate_videoclips(clips, method="compose")
     video = video.subclip(0, min(video.duration, MAX_DURATION))
 
+    # 🎵 MUSIC LAYERS (RESTORED)
+    layers = [video.audio]
+
+    if os.path.exists("background.mp3"):
+        layers.append(loop_audio(
+            AudioFileClip("background.mp3").volumex(0.07),
+            video.duration
+        ))
+
+    if os.path.exists("dark_drone.mp3"):
+        layers.append(loop_audio(
+            AudioFileClip("dark_drone.mp3").volumex(0.12),
+            video.duration
+        ))
+
+    video = video.set_audio(CompositeAudioClip(layers))
+
     out = "shorts_final.mp4"
-    video.write_videofile(out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
+    video.write_videofile(
+        out, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac"
+    )
 
     creds = pickle.loads(base64.b64decode(TOKEN_JSON))
     yt = build("youtube", "v3", credentials=creds)
@@ -263,7 +282,7 @@ async def run():
         body={
             "snippet": {
                 "title": "🧠 " + data["title"],
-                "description": data["description"] + "\n\n#shorts #education",
+                "description": data["description"] + "\n\n#shorts #education #science",
                 "categoryId": "28"
             },
             "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
@@ -271,7 +290,7 @@ async def run():
         media_body=MediaFileUpload(out, resumable=True)
     ).execute()
 
-    print("🚀 SHORT UPLOADED SUCCESSFULLY")
+    print("🚀 SHORT UPLOADED WITH MUSIC")
 
 if __name__ == "__main__":
     asyncio.run(run())
