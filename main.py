@@ -131,7 +131,7 @@ async def run():
     series_name, part = sm.get_active_info()
     context = f"Part {part} of the series '{series_name}'" if series_name else "a niche historical event"
     
-    topic_prompt = f"Give one unique historical war or world event. Avoid: {used_topics[-30:]}"
+    topic_prompt = f"Give one unique historical war or world event, human biology, human history, engineering marvel, most complex things and how it works. Avoid: {used_topics[-30:]}"
     topic = client.models.generate_content(model="gemini-2.0-flash", contents=topic_prompt).text.strip()
 
     # Script Generation
@@ -186,3 +186,4 @@ async def run():
 
 if __name__ == "__main__":
     asyncio.run(run())
+
