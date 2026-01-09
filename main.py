@@ -11,275 +11,178 @@ from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 import edge_tts
 import pyttsx3
+from series_manager import SeriesManager
+from analytics import Analytics
 
-# ======================================================
-# GLOBAL SETTINGS
-# ======================================================
+# --- GLOBAL SETTINGS ---
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
 BITRATE = "10M"
 MAX_DURATION = 58.0
 
-# ======================================================
-# ENV
-# ======================================================
+# --- ENV LOAD ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY")
 TOKEN_JSON = os.getenv("TOKEN_JSON")
 
 if not GEMINI_KEY or not TOKEN_JSON:
-    raise RuntimeError("❌ Missing GEMINI_KEY or TOKEN_JSON")
+    raise RuntimeError("❌ Missing GEMINI_KEY or TOKEN_JSON in GitHub Secrets")
 
 PEXELS_HEADERS = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
-
-# ======================================================
-# FILES
-# ======================================================
 USED_TOPICS_FILE = "used_topics.json"
 USED_IMAGES_FILE = "used_images.json"
 
-# ======================================================
-# UTIL
-# ======================================================
+# --- CORE UTILS ---
 def load_json(path, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        return json.load(open(path))
-    except:
-        return default
+    if not os.path.exists(path): return default
+    try: return json.load(open(path))
+    except: return default
 
 def save_json(path, data):
-    json.dump(data, open(path, "w"), indent=2)
+    with open(path, "w") as f: json.dump(data, f, indent=2)
 
 def clean_text(t):
     t = re.sub(r"<[^>]+>", "", t)
     t = re.sub(r"\[[^\]]+\]", "", t)
-    t = re.sub(r"\(.*?\)", "", t)
     return re.sub(r"\s+", " ", t).strip()
 
 def loop_audio(audio, duration):
-    if audio.duration >= duration:
-        return audio.subclip(0, duration)
+    if audio.duration >= duration: return audio.subclip(0, duration)
     loops = int(np.ceil(duration / audio.duration))
     return concatenate_audioclips([audio] * loops).subclip(0, duration)
 
-# ======================================================
-# IMAGE FETCH (NO FALLBACK, HARD FAIL)
-# ======================================================
+# --- IMAGE ENGINE ---
 def fetch_image(query):
     used = set(load_json(USED_IMAGES_FILE, []))
-
     for api in ["pexels", "pixabay"]:
         try:
             if api == "pexels":
-                r = requests.get(
-                    "https://api.pexels.com/v1/search",
-                    headers=PEXELS_HEADERS,
-                    params={"query": query, "per_page": 15, "orientation": "portrait"},
-                    timeout=10
-                )
+                r = requests.get("https://api.pexels.com/v1/search", headers=PEXELS_HEADERS,
+                                 params={"query": query, "per_page": 10, "orientation": "portrait"}, timeout=10)
                 for p in r.json().get("photos", []):
-                    pid = f"pexels_{p['id']}"
-                    if pid not in used:
-                        used.add(pid)
+                    if f"px_{p['id']}" not in used:
+                        used.add(f"px_{p['id']}")
                         save_json(USED_IMAGES_FILE, list(used))
                         return requests.get(p["src"]["large2x"]).content
             else:
-                r = requests.get(
-                    "https://pixabay.com/api/",
-                    params={"key": PIXABAY_KEY, "q": query, "orientation": "vertical", "per_page": 15},
-                    timeout=10
-                )
+                r = requests.get("https://pixabay.com/api/", params={"key": PIXABAY_KEY, "q": query, "orientation": "vertical"}, timeout=10)
                 for h in r.json().get("hits", []):
-                    pid = f"pixabay_{h['id']}"
-                    if pid not in used:
-                        used.add(pid)
+                    if f"pb_{h['id']}" not in used:
+                        used.add(f"pb_{h['id']}")
                         save_json(USED_IMAGES_FILE, list(used))
                         return requests.get(h["largeImageURL"]).content
-        except:
-            pass
+        except: pass
+    raise RuntimeError(f"❌ Assets exhausted for: {query}")
 
-    raise RuntimeError(f"❌ No image found for: {query}")
-
-# ======================================================
-# IMAGE PROCESSING (9:16 CENTER CROP)
-# ======================================================
 def process_image(raw, out):
-    open("temp.png", "wb").write(raw)
+    with open("temp.png", "wb") as f: f.write(raw)
     img = Image.open("temp.png").convert("RGB")
     w, h = img.size
     target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
-
     if w / h > target:
         nw = int(h * target)
         img = img.crop(((w - nw) // 2, 0, (w + nw) // 2, h))
     else:
         nh = int(w / target)
         img = img.crop((0, (h - nh) // 2, w, (h + nh) // 2))
-
-    img = img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS)
-    img.save(out)
+    img.resize(VIDEO_SIZE, Image.Resampling.LANCZOS).save(out)
     return out
 
-# ======================================================
-# VOICE (EDGE → FALLBACK)
-# ======================================================
+# --- VOICE ENGINE ---
 async def generate_voice(text, out):
-    clean = clean_text(text).replace(". ", ".\n")
-
-    # --- Try Edge TTS ---
+    clean = clean_text(text)
     try:
-        tts = edge_tts.Communicate(
-            clean,
-            voice="en-US-GuyNeural",
-            rate="+16%",
-            pitch="-4Hz"
-        )
+        tts = edge_tts.Communicate(clean, voice="en-US-ChristopherNeural", rate="+15%")
         await tts.save(out)
-        return
-    except Exception as e:
-        print("⚠️ Edge TTS failed, falling back:", e)
+    except:
+        print("⚠️ Edge TTS failed, using fallback pyttsx3")
+        engine = pyttsx3.init(); engine.save_to_file(clean, out); engine.runAndWait()
 
-    # --- Fallback: pyttsx3 ---
-    engine = pyttsx3.init()
-    engine.setProperty("rate", 165)
-    engine.save_to_file(clean, out)
-    engine.runAndWait()
-
-# ======================================================
-# SUBTITLES (LOWER THIRD)
-# ======================================================
+# --- SUBTITLE ENGINE ---
 def subtitle_clip(text, duration):
     words = clean_text(text).split()
-
     def make_frame(t):
-        img = Image.new("RGB", VIDEO_SIZE, (0, 0, 0))
+        img = Image.new("RGBA", VIDEO_SIZE, (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        font = ImageFont.truetype(
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 85
-        )
-
+        # GitHub standard font path
+        font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        try: font = ImageFont.truetype(font_path, 85)
+        except: font = ImageFont.load_default()
+        
         idx = min(int(t / duration * len(words)), len(words) - 1)
         word = words[idx].upper()
         w = d.textbbox((0, 0), word, font=font)[2]
-
-        x = (VIDEO_SIZE[0] - w) // 2
-        y = int(VIDEO_SIZE[1] * 0.65)
-
-        d.text((x + 4, y + 4), word, font=font, fill=(0, 0, 0))
-        d.text((x, y), word, font=font, fill=(255, 255, 255))
+        x, y = (VIDEO_SIZE[0] - w) // 2, int(VIDEO_SIZE[1] * 0.7)
+        
+        d.text((x+5, y+5), word, font=font, fill=(0,0,0,180)) # Outline/Shadow
+        d.text((x, y), word, font=font, fill=(255, 255, 255, 255))
         return np.array(img)
+    return VideoClip(make_frame, duration=duration)
 
-    return VideoClip(make_frame, duration=duration).fx(
-        vfx.mask_color, color=[0, 0, 0], thr=10
-    )
-
-# ======================================================
-# SCRIPT
-# ======================================================
-def get_script(client, topic):
-    prompt = f"""
-Return ONLY valid JSON.
-{{"title":"","description":"","scenes":[{{"narration":"","keywords":[]}}]}}
-
-Rules:
-- Documentary style
-- No numbering
-- No lists
-
-Topic: {topic}
-Minimum 5 scenes.
-"""
-    for _ in range(4):
-        raw = client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=prompt
-        ).text
-        m = re.search(r"\{.*\}", raw, re.S)
-        if m:
-            try:
-                data = json.loads(m.group())
-                if len(data.get("scenes", [])) >= 5:
-                    return data
-            except:
-                pass
-
-    raise RuntimeError("❌ Script generation failed")
-
-# ======================================================
-# MAIN
-# ======================================================
+# --- MAIN EXECUTION ---
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
+    sm = SeriesManager()
+    an = Analytics()
     used_topics = load_json(USED_TOPICS_FILE, [])
 
-    topic = None
-    for _ in range(6):
-        candidate = client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents="Give one real historical war or major world event."
-        ).text.strip()
-        if candidate.lower() not in used_topics:
-            topic = candidate
-            break
+    # Topic Picker
+    series_name, part = sm.get_active_info()
+    context = f"Part {part} of the series '{series_name}'" if series_name else "a niche historical event"
+    
+    topic_prompt = f"Give one unique historical war or world event. Avoid: {used_topics[-30:]}"
+    topic = client.models.generate_content(model="gemini-2.0-flash", contents=topic_prompt).text.strip()
 
-    if not topic:
-        raise RuntimeError("❌ Topic exhausted")
-
-    data = get_script(client, topic)
+    # Script Generation
+    script_prompt = f"""Return ONLY VALID JSON. Structure: {{"title":"","description":"","scenes":[{"narration":"","keywords":[]}]}}
+    Topic: {topic}. Style: Dramatic Documentary. No generic AI intros. {context}."""
+    
+    raw_response = client.models.generate_content(model="gemini-2.0-flash", contents=script_prompt).text
+    clean_json = re.search(r"\{.*\}", raw_response, re.S).group()
+    data = json.loads(clean_json)
+    
     clips = []
-
     for i, s in enumerate(data["scenes"]):
-        audio_p = f"scene_{i}.mp3"
-        img_p = f"scene_{i}.png"
-
-        await generate_voice(s["narration"], audio_p)
-        audio = AudioFileClip(audio_p)
-
-        raw = fetch_image(" ".join(s["keywords"]))
-        process_image(raw, img_p)
-
-        base = ImageClip(img_p).set_duration(audio.duration)
+        a_p, i_p = f"s_{i}.mp3", f"s_{i}.png"
+        await generate_voice(s["narration"], a_p)
+        audio = AudioFileClip(a_p)
+        
+        img_data = fetch_image(" ".join(s["keywords"]))
+        process_image(img_data, i_p)
+        
+        base = ImageClip(i_p).set_duration(audio.duration).fx(vfx.lum_contrast, 0, 0.05)
         subs = subtitle_clip(s["narration"], audio.duration)
         clips.append(CompositeVideoClip([base, subs]).set_audio(audio))
 
-    video = concatenate_videoclips(clips, method="compose")
-    video = video.subclip(0, min(video.duration, MAX_DURATION))
-
-    layers = [video.audio]
+    # Video Assembly
+    video = concatenate_videoclips(clips, method="compose").subclip(0, MAX_DURATION)
+    audio_tracks = [video.audio]
     if os.path.exists("background.mp3"):
-        layers.append(loop_audio(AudioFileClip("background.mp3").volumex(0.08), video.duration))
-    if os.path.exists("dark_drone.mp3"):
-        layers.append(loop_audio(AudioFileClip("dark_drone.mp3").volumex(0.12), video.duration))
+        audio_tracks.append(loop_audio(AudioFileClip("background.mp3").volumex(0.12), video.duration))
+    
+    final_video = video.set_audio(CompositeAudioClip(audio_tracks))
+    final_video.write_videofile("output.mp4", fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
 
-    video = video.set_audio(CompositeAudioClip(layers))
-    out = "shorts_final.mp4"
-    video.write_videofile(out, fps=FPS, bitrate=BITRATE,
-                          codec="libx264", audio_codec="aac")
-
-    token = json.loads(TOKEN_JSON) if TOKEN_JSON.strip().startswith("{") else \
-            json.loads(base64.b64decode(TOKEN_JSON))
-    creds = Credentials.from_authorized_user_info(token)
-    yt = build("youtube", "v3", credentials=creds)
-
-    yt.videos().insert(
-        part="snippet,status",
-        body={
-            "snippet": {
-                "title": "🧠 " + data["title"],
-                "description": data["description"] + "\n\n#shorts #history #documentary",
-                "categoryId": "28"
-            },
+    # YouTube Upload
+    try:
+        decoded_token = json.loads(base64.b64decode(TOKEN_JSON)) if not TOKEN_JSON.startswith("{") else json.loads(TOKEN_JSON)
+        creds = Credentials.from_authorized_user_info(decoded_token)
+        yt = build("youtube", "v3", credentials=creds)
+        
+        yt.videos().insert(part="snippet,status", body={
+            "snippet": {"title": data["title"][:100], "description": data["description"] + "\n#shorts #history", "categoryId": "22"},
             "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
-        },
-        media_body=MediaFileUpload(out, resumable=True)
-    ).execute()
-
-    used_topics.append(topic.lower())
-    save_json(USED_TOPICS_FILE, used_topics[-100:])
-    print("🚀 SHORT UPLOADED SUCCESSFULLY")
+        }, media_body=MediaFileUpload("output.mp4", resumable=True)).execute()
+        
+        # Save State
+        used_topics.append(topic.lower())
+        save_json(USED_TOPICS_FILE, used_topics)
+        if series_name: sm.increment(series_name)
+        an.log(data["title"], topic)
+        print("✅ Short Uploaded Successfully")
+    except Exception as e:
+        print(f"❌ Upload Failed: {e}")
 
 if __name__ == "__main__":
     asyncio.run(run())
