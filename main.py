@@ -1,6 +1,6 @@
 import os, json, asyncio, random, requests, numpy as np, re, base64, time
 from google import genai
-from google.genai import errors # Critical for catching quota errors
+from google.genai import errors
 from PIL import Image, ImageDraw, ImageFont
 from moviepy.editor import (
     ImageClip, AudioFileClip, VideoClip,
@@ -17,7 +17,7 @@ from series_manager import SeriesManager
 from analytics import Analytics
 
 # ======================================================
-# SETTINGS
+# GLOBAL SETTINGS
 # ======================================================
 VIDEO_SIZE = (1080, 1920)
 FPS = 30
@@ -37,32 +37,40 @@ USED_TOPICS_FILE = "used_topics.json"
 USED_IMAGES_FILE = "used_images.json"
 
 # ======================================================
-# NEW: QUOTA HANDLING (RETRY LOGIC)
+# QUOTA & API WRAPPER (Fixes 404 and 429)
 # ======================================================
 def safe_generate(client, prompt, model_name="gemini-1.5-flash"):
-    """Retries generation if quota is exceeded (Error 429)."""
-    for attempt in range(5):
+    """
+    Retries generation for 429 errors. 
+    Note: model_name MUST NOT have 'models/' prefix.
+    """
+    for attempt in range(6):
         try:
+            # Use the model_name directly without 'models/' prefix
             return client.models.generate_content(model=model_name, contents=prompt)
         except errors.ClientError as e:
             if "429" in str(e):
-                wait = (2 ** attempt) + random.random()
-                print(f"⚠️ Quota hit (429). Retrying in {wait:.1f}s...")
+                wait = (2 ** attempt) + random.uniform(0.1, 1.0)
+                print(f"⚠️ Quota hit. Waiting {wait:.1f}s...")
                 time.sleep(wait)
+            elif "404" in str(e):
+                print(f"❌ Model {model_name} not found. Ensure no 'models/' prefix is used.")
+                raise e
             else:
                 raise e
-    raise RuntimeError("❌ Quota exhausted after multiple retries.")
+    raise RuntimeError("❌ Max retries reached for Gemini API.")
 
 # ======================================================
-# UTILS & ASSETS
+# UTILITIES
 # ======================================================
 def load_json(path, default):
     if not os.path.exists(path): return default
-    try: return json.load(open(path))
+    try:
+        with open(path, "r") as f: return json.load(f)
     except: return default
 
 def save_json(path, data):
-    json.dump(data, open(path, "w"), indent=2)
+    with open(path, "w") as f: json.dump(data, f, indent=2)
 
 def clean_text(t):
     t = re.sub(r"<[^>]+>", "", t)
@@ -75,6 +83,9 @@ def loop_audio(audio, duration):
     loops = int(np.ceil(duration / audio.duration))
     return concatenate_audioclips([audio] * loops).subclip(0, duration)
 
+# ======================================================
+# ASSET PROCESSING
+# ======================================================
 def fetch_image(query):
     used = set(load_json(USED_IMAGES_FILE, []))
     for api in ["pexels", "pixabay"]:
@@ -99,7 +110,7 @@ def fetch_image(query):
     raise RuntimeError(f"❌ No image found for: {query}")
 
 def process_image(raw, out):
-    open("temp.png", "wb").write(raw)
+    with open("temp.png", "wb") as f: f.write(raw)
     img = Image.open("temp.png").convert("RGB")
     w, h = img.size
     target = VIDEO_SIZE[0] / VIDEO_SIZE[1]
@@ -118,9 +129,7 @@ async def generate_voice(text, out):
         tts = edge_tts.Communicate(clean, voice="en-US-ChristopherNeural", rate="+16%")
         await tts.save(out)
     except:
-        engine = pyttsx3.init()
-        engine.save_to_file(clean, out)
-        engine.runAndWait()
+        engine = pyttsx3.init(); engine.save_to_file(clean, out); engine.runAndWait()
 
 def subtitle_clip(text, duration):
     words = clean_text(text).split()
@@ -140,63 +149,55 @@ def subtitle_clip(text, duration):
     return VideoClip(make_frame, duration=duration).fx(vfx.mask_color, color=[0, 0, 0], thr=10)
 
 # ======================================================
-# MAIN RUNNER
+# MAIN LOGIC
 # ======================================================
 async def run():
     client = genai.Client(api_key=GEMINI_KEY)
     sm, an = SeriesManager(), Analytics()
     used_topics = load_json(USED_TOPICS_FILE, [])
 
-    # Topic Selection (Using safe_generate)
+    # Use gemini-1.5-flash or gemini-2.0-flash (NO models/ prefix)
+    model = "gemini-1.5-flash" 
+
+    # Topic Picker
     topic = None
     series_name, part = sm.get_active_info()
-    context_str = f"Part {part} of series '{series_name}'" if series_name else "Standalone"
-
     for _ in range(6):
-        resp = safe_generate(client, f"Give one real historical war or major world event name. Avoid: {used_topics[-20:]}")
+        resp = safe_generate(client, f"Give one real historical event name. Avoid: {used_topics[-20:]}", model)
         candidate = resp.text.strip()
         if candidate.lower() not in used_topics:
             topic = candidate; break
     if not topic: raise RuntimeError("❌ Topic exhausted")
 
-    # Script Generation (Using safe_generate)
-    prompt = f"Return ONLY valid JSON.\n{{\"title\":\"\",\"description\":\"\",\"scenes\":[{{\"narration\":\"\",\"keywords\":[]}}]}}\nRules: Documentary style. Topic: {topic}."
-    data = None
-    for _ in range(4):
-        resp = safe_generate(client, prompt)
-        m = re.search(r"\{.*\}", resp.text, re.S)
-        if m:
-            try:
-                data = json.loads(m.group())
-                if len(data.get("scenes", [])) >= 5: break
-            except: pass
-    if not data: raise RuntimeError("❌ Script failed")
+    # Script Generation
+    prompt = f"Return ONLY valid JSON.\n{{\"title\":\"\",\"description\":\"\",\"scenes\":[{{\"narration\":\"\",\"keywords\":[]}}]}}\nTopic: {topic}. 5 scenes minimum."
+    resp = safe_generate(client, prompt, model)
+    data = json.loads(re.search(r"\{.*\}", resp.text, re.S).group())
 
     clips = []
     for i, s in enumerate(data["scenes"]):
-        a_p, i_p = f"scene_{i}.mp3", f"scene_{i}.png"
+        a_p, i_p = f"s_{i}.mp3", f"s_{i}.png"
         await generate_voice(s["narration"], a_p)
-        audio = AudioFileClip(a_p)
         raw = fetch_image(" ".join(s["keywords"]))
         process_image(raw, i_p)
-        clips.append(CompositeVideoClip([ImageClip(i_p).set_duration(audio.duration), subtitle_clip(s["narration"], audio.duration)]).set_audio(audio))
+        clips.append(CompositeVideoClip([ImageClip(i_p).set_duration(AudioFileClip(a_p).duration), 
+                                         subtitle_clip(s["narration"], AudioFileClip(a_p).duration)]).set_audio(AudioFileClip(a_p)))
 
-    video = concatenate_videoclips(clips, method="compose").subclip(0, min(MAX_DURATION, 60))
+    final_v = concatenate_videoclips(clips, method="compose").subclip(0, MAX_DURATION)
     if os.path.exists("background.mp3"):
-        bg = loop_audio(AudioFileClip("background.mp3").volumex(0.08), video.duration)
-        video = video.set_audio(CompositeAudioClip([video.audio, bg]))
+        bg = loop_audio(AudioFileClip("background.mp3").volumex(0.08), final_v.duration)
+        final_v = final_v.set_audio(CompositeAudioClip([final_v.audio, bg]))
 
-    out_file = "shorts_final.mp4"
-    video.write_videofile(out_file, fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
+    final_v.write_videofile("shorts_final.mp4", fps=FPS, bitrate=BITRATE, codec="libx264", audio_codec="aac")
 
-    # YouTube Upload
-    token = json.loads(TOKEN_JSON) if TOKEN_JSON.strip().startswith("{") else json.loads(base64.b64decode(TOKEN_JSON))
+    # Upload
+    token = json.loads(TOKEN_JSON) if TOKEN_JSON.startswith("{") else json.loads(base64.b64decode(TOKEN_JSON))
     creds = Credentials.from_authorized_user_info(token)
     yt = build("youtube", "v3", credentials=creds)
     yt.videos().insert(part="snippet,status", body={
         "snippet": {"title": "🧠 " + data["title"][:90], "description": data["description"] + "\n#shorts", "categoryId": "28"},
         "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
-    }, media_body=MediaFileUpload(out_file, resumable=True)).execute()
+    }, media_body=MediaFileUpload("shorts_final.mp4", resumable=True)).execute()
 
     used_topics.append(topic.lower()); save_json(USED_TOPICS_FILE, used_topics[-100:])
     if series_name: sm.increment(series_name)
