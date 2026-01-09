@@ -1,63 +1,23 @@
-import os, json, re, random
+import json, os
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+class SeriesManager:
+    def __init__(self, file="series_manager.json"):
+        self.file = file
+        self.data = self._load()
 
-USED_TOPICS_FILE = os.path.join(BASE_DIR, "used_topics.json")
-COOLDOWN_FILE = os.path.join(BASE_DIR, "category_cooldowns.json")
+    def _load(self):
+        if os.path.exists(self.file):
+            with open(self.file, 'r') as f: return json.load(f)
+        return {"active_series": None, "series_log": {}}
 
-BANNED_TOPICS = {
-    "antikythera",
-    "antikythera mechanism"
-}
+    def get_current_part(self, series_name):
+        return self.data["series_log"].get(series_name, 0) + 1
 
-CATEGORY_COOLDOWNS = {
-    "history": 3,
-    "engineering": 2,
-    "human_body": 2,
-    "deep_ocean": 2,
-    "wars": 3
-}
+    def increment(self, series_name):
+        self.data["series_log"][series_name] = self.get_current_part(series_name)
+        with open(self.file, 'w') as f: json.dump(self.data, f, indent=2)
 
-def _load(path, default):
-    if not os.path.exists(path):
-        return default
-    with open(path, "r") as f:
-        return json.load(f)
-
-def _save(path, data):
-    with open(path, "w") as f:
-        json.dump(data, f, indent=2)
-
-def normalize_topic(text: str) -> str:
-    text = text.lower()
-    text = re.sub(r"[^a-z0-9\s]", "", text)
-    text = re.sub(r"\b(the|what|why|how|does|did|is|are)\b", "", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-def is_banned(topic: str) -> bool:
-    t = normalize_topic(topic)
-    return any(b in t for b in BANNED_TOPICS)
-
-def register_topic(topic: str):
-    used = _load(USED_TOPICS_FILE, [])
-    used.append(normalize_topic(topic))
-    _save(USED_TOPICS_FILE, used[-200:])
-
-def is_repeated(topic: str) -> bool:
-    used = _load(USED_TOPICS_FILE, [])
-    return normalize_topic(topic) in used
-
-def pick_category():
-    cooldowns = _load(COOLDOWN_FILE, {k: 0 for k in CATEGORY_COOLDOWNS})
-    available = [k for k, v in cooldowns.items() if v == 0]
-    if not available:
-        available = list(cooldowns.keys())
-
-    chosen = random.choice(available)
-
-    for k in cooldowns:
-        cooldowns[k] = max(0, cooldowns[k] - 1)
-    cooldowns[chosen] = CATEGORY_COOLDOWNS[chosen]
-
-    _save(COOLDOWN_FILE, cooldowns)
-    return chosen
+    def get_active_info(self):
+        name = self.data.get("active_series")
+        if not name: return None, 1
+        return name, self.get_current_part(name)
