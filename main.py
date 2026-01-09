@@ -132,13 +132,13 @@ async def run():
     context = f"Part {part} of the series '{series_name}'" if series_name else "a niche historical event"
     
     topic_prompt = f"Give one unique historical war or world event, human biology, human history, engineering marvel, most complex things and how it works. Avoid: {used_topics[-30:]}"
-    topic = client.models.generate_content(model="gemini-2.0-flash", contents=topic_prompt).text.strip()
+    topic = client.models.generate_content(model="gemini-1.5-flash", contents=topic_prompt).text.strip()
 
     # Script Generation
     script_prompt = f"""Return ONLY VALID JSON. Structure: {{"title":"","description":"","scenes":[{"narration":"","keywords":[]}]}}
     Topic: {topic}. Style: Dramatic Documentary. No generic AI intros. {context}."""
     
-    raw_response = client.models.generate_content(model="gemini-2.0-flash", contents=script_prompt).text
+    raw_response = client.models.generate_content(model="gemini-1.5-flash", contents=script_prompt).text
     clean_json = re.search(r"\{.*\}", raw_response, re.S).group()
     data = json.loads(clean_json)
     
@@ -186,4 +186,5 @@ async def run():
 
 if __name__ == "__main__":
     asyncio.run(run())
+
 
