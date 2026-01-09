@@ -1,39 +1,54 @@
-name: Viral Factory
+name: Daily Shorts Generator
 
 on:
   schedule:
-    - cron: '30 6 * * *'    # 12:00 PM IST (Daily Shorts)
-    - cron: '30 18 * * *'   # 12:00 AM IST (Daily Shorts)
-  workflow_dispatch:
+    # Runs at 10:00 UTC every day
+    - cron: '0 10 * * *'
+  workflow_dispatch: # Allows you to manually click "Run" for testing
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # CRITICAL: Allows the bot to save updated JSONs back to the repo
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Code
         uses: actions/checkout@v3
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v4
         with:
-          python-version: '3.11'
+          python-version: '3.9'
 
-      - name: Install system dependencies
+      - name: Install System Dependencies (FFmpeg)
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Install Python dependencies
+      - name: Install Python Libraries
         run: |
-          pip install --upgrade pip
-          pip install -r requirement.txt
+          pip install -r requirements.txt
 
-      - name: Run Viral Engine
-        env:
-          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
-          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
-          PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
-          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+      - name: Create Secrets Files
+        # We write the secrets from GitHub Settings into actual files for the script to use
         run: |
-          python main.py
+          echo "${{ secrets.CLIENT_SECRETS_JSON }}" > client_secrets.json
+          echo "${{ secrets.YOUTUBE_TOKEN_JSON }}" > token.json
+        env:
+          CLIENT_SECRETS_JSON: ${{ secrets.CLIENT_SECRETS_JSON }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+
+      - name: Run Shorts Generator
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: python main.py
+
+      - name: Save Memory (Commit Changes)
+        # This saves used_topics.json and series_manager.json back to the repo
+        run: |
+          git config --global user.name 'ShortsBot'
+          git config --global user.email 'bot@noreply.github.com'
+          git add used_topics.json used_images.json series_manager.json analytics.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update bot memory [skip ci]" && git push)
