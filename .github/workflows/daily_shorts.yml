@@ -1,21 +1,40 @@
-name: Automated Shorts Engine
+name: Daily Shorts Engine
+
 on:
   schedule:
+    # This runs the bot automatically every day at 12:00 PM UTC
     - cron: '0 12 * * *'
-  workflow_dispatch:
+  workflow_dispatch: # This allows you to click "Run Workflow" manually for testing
+
 jobs:
-  build:
+  build_and_upload:
     runs-on: ubuntu-latest
+    
+    # CRITICAL: This allows the bot to push the updated JSON files back to your repo
+    permissions:
+      contents: write
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Install Dependencies
+          cache: 'pip'
+
+      - name: Install System Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu
+          # Ensuring the font directory exists for the script
+          sudo fc-cache -f -v
+
+      - name: Install Python Dependencies
+        run: |
           pip install -r requirements.txt
+
       - name: Run Engine
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
@@ -23,10 +42,12 @@ jobs:
           PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
         run: python main.py
-      - name: Push Memory
+
+      - name: Save Memory Updates
+        # This part commits the updated JSON files so the bot never repeats a topic
         run: |
-          git config --global user.name 'ShortsBot'
-          git config --global user.email 'bot@noreply.github.com'
+          git config --global user.name 'ShortsBot-Automation'
+          git config --global user.email 'actions@github.com'
           git add used_topics.json used_images.json series_manager.json analytics.json
-          git commit -m "update bot memory" || echo "No changes"
-          git push
+          # Only commit if there are actually changes to the files
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update bot memory [skip ci]" && git push)
