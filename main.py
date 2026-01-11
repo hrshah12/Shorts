@@ -61,10 +61,20 @@ def get_cf(mode, prompt, scene_idx=None, traits=None):
     url = f"{CF_URL}/?mode={mode}&prompt={requests.utils.quote(str(prompt))}"
     if scene_idx: url += f"&scene_idx={scene_idx}"
     if traits: url += f"&traits={requests.utils.quote(traits)}"
+    
     try:
         r = requests.get(url, timeout=120)
+        if r.status_code != 200:
+            print(f"   ⚠️ Worker Error ({r.status_code}): {r.text[:100]}")
+            return None
         return r.json() if mode == 'text' else r.content
-    except: return None
+    except Exception as e:
+        print(f"   ⚠️ Request Failed: {e}")
+        return None
+
+def is_valid_png(data):
+    """Checks if the first 8 bytes match the PNG signature."""
+    return data[:8] == b'\x89PNG\r\n\x1a\n'
 
 # --- PRODUCTION ---
 
@@ -85,13 +95,19 @@ async def start_factory():
         
         voice_data = get_cf("voice", s.get('nar', ''))
         img_data = get_cf("image", f"Object {meta.get('id', 'OBJ')}, {traits}, {s.get('vis', '')}")
-        if not voice_data or not img_data: continue
+        
+        if not voice_data or not img_data:
+            print(f"   ⚠️ Skipping scene {idx}: Missing Assets")
+            continue
+
+        if not is_valid_png(img_data):
+            print(f"   ⚠️ Skipping scene {idx}: Invalid PNG data received. (AI likely throttled)")
+            continue
         
         v_path, i_path = f"v_{idx}.mp3", f"i_{idx}.png"
         with open(v_path, "wb") as f: f.write(voice_data)
         with open(i_path, "wb") as f: f.write(img_data)
         
-        # FIXED: Use PIL to load the image to avoid imageio backend errors
         pil_img = Image.open(i_path).convert("RGB")
         img_array = np.array(pil_img)
         
@@ -104,6 +120,7 @@ async def start_factory():
         if idx == 1:
             c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
+        # Words Rendering
         words = str(s.get('nar', '')).split()
         w_dur = audio.duration / len(words)
         word_clips = []
@@ -117,7 +134,9 @@ async def start_factory():
         
         final_clips.append(CompositeVideoClip([c] + word_clips, size=(W,H)).set_audio(audio))
 
-    if not final_clips: return
+    if not final_clips: 
+        print("❌ No scenes generated. Shutting down.")
+        return
     
     v_final = concatenate_videoclips(final_clips, method="compose")
     v_final.write_videofile("out.mp4", fps=24, codec="libx264", audio_codec="aac")
