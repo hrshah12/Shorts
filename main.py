@@ -7,7 +7,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# --- CONFIG & ENV ---
+# --- CONFIG ---
 if not hasattr(PIL.Image, 'ANTIALIAS'):
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 os.environ["IMAGEIO_FFMPEG_EXE"] = "ffmpeg"
@@ -32,7 +32,7 @@ def apply_callout_label(clip, text, coords):
     return CompositeVideoClip([clip.fl(ring_filter), label])
 
 def apply_stateful_zoom(clip, scene_idx, coords):
-    base_scale = 1.0 + (scene_idx * 0.45) # Aggressive deep zoom
+    base_scale = 1.0 + (scene_idx * 0.45)
     tx, ty = int(coords[0] * W), int(coords[1] * H)
     cw, ch = int(W / base_scale), int(H / base_scale)
     x1 = max(0, min(W - cw, tx - cw // 2))
@@ -48,16 +48,23 @@ def get_creds():
     return Credentials.from_authorized_user_info(info)
 
 def clean_json_extract(raw_data):
-    """Finds JSON block in response even if AI includes chatter."""
+    """Safely extracts JSON regardless of whether the input is a dict or string."""
     try:
-        # If response is a dict with 'response' field (Cloudflare AI format)
-        content = raw_data.get('response', '') if isinstance(raw_data, dict) else str(raw_data)
-        # Extract everything between the first { and last }
+        # Check if the Cloudflare response already contains a dictionary
+        if isinstance(raw_data, dict) and 'response' in raw_data:
+            content = raw_data['response']
+            # If the 'response' itself is already a dict (the case here), just return it
+            if isinstance(content, dict): return content
+            # Otherwise, treat as string and search
+            content = str(content)
+        else:
+            content = str(raw_data)
+
         match = re.search(r"\{.*\}", content, re.DOTALL)
         if match:
             return json.loads(match.group())
     except Exception as e:
-        print(f"   ⚠️ Parsing Error: {e}")
+        print(f"   ⚠️ Extraction Error: {e}")
     return None
 
 def get_cf(mode, prompt, scene_idx=None, traits=None):
@@ -73,33 +80,31 @@ def get_cf(mode, prompt, scene_idx=None, traits=None):
         print(f"   ⚠️ Connection Error: {e}")
     return None
 
-# --- MAIN PRODUCTION ---
+# --- PRODUCTION ---
 
 async def start_factory():
-    topic = random.choice(["Fusion Reactor Core", "Quantum Computing Processor", "Mars Rocket Engine"])
+    topic = random.choice(["Fusion Reactor Core", "Quantum Processor", "Mars Rocket Engine"])
     print(f"🎬 PRODUCTION: {topic}")
 
-    # 1. Fetch Meta
     meta_raw = get_cf("text", topic, scene_idx="meta")
     meta = clean_json_extract(meta_raw)
+    
     if not meta: 
-        print(f"❌ Meta Failure. Raw: {meta_raw}")
+        print(f"❌ Meta Critical Failure. Raw: {meta_raw}")
         return
     
-    traits = meta.get('anchor_traits', 'metallic details')
-    anchor_id = meta.get('id', 'OBJ_X')
-    
+    traits = meta.get('anchor_traits', 'metallic industrial components')
     final_clips = []
     
-    # 2. Sequential Scene Generation
     for idx in range(1, 5):
-        print(f"   Processing Scene {idx}/4...")
+        print(f"   Building Scene {idx}/4...")
         s_raw = get_cf("text", topic, scene_idx=idx, traits=traits)
         s = clean_json_extract(s_raw)
         if not s: continue
         
-        voice = get_cf("voice", s['nar'])
-        img = get_cf("image", f"Object {anchor_id}, {traits}, {s['vis']}")
+        voice = get_cf("voice", s.get('nar', ''))
+        img = get_cf("image", f"Object {meta.get('id', 'OBJ')}, {traits}, {s.get('vis', '')}")
+        
         if not voice or not img: continue
         
         v_path, i_path = f"v_{idx}.mp3", f"i_{idx}.png"
@@ -109,15 +114,14 @@ async def start_factory():
         audio = AudioFileClip(v_path)
         c = ImageClip(i_path).set_duration(audio.duration)
         
-        # VFX
         c = apply_stateful_zoom(c, idx-1, coords=s.get('foc', [0.5, 0.5]))
         c = apply_callout_label(c, s.get('part', 'DETAIL'), s.get('foc', [0.5, 0.5]))
         
         if idx == 1:
             c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
-        # Dynamic Subtitles
-        words = str(s['nar']).split()
+        # Words Rendering
+        words = str(s.get('nar', '')).split()
         w_dur = audio.duration / len(words)
         word_clips = []
         for i, word in enumerate(words):
@@ -135,7 +139,7 @@ async def start_factory():
     v_final = concatenate_videoclips(final_clips, method="compose")
     v_final.write_videofile("out.mp4", fps=24, codec="libx264")
 
-    # Upload
+    # YouTube Upload
     try:
         yt = build("youtube", "v3", credentials=get_creds())
         yt.videos().insert(
