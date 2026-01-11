@@ -61,7 +61,7 @@ def get_cf(mode, prompt):
     except Exception as e: print(f"CF Error ({mode}):", e)
     return None
 
-# --- PATTERN INTERRUPTS & STYLE ---
+# --- VISUAL FX ---
 def apply_rgb_glitch(clip):
     def glitch(get_frame, t):
         frame = get_frame(t).copy()
@@ -83,7 +83,6 @@ def apply_style(clip, emotion):
     if emotion in ["awe","inspiration"]: return lum_contrast(clip, lum=5, contrast=0.2).fx(colorx, 1.4)
     return clip
 
-# --- VIRAL SUBTITLES ---
 def create_subs(text, duration, highlights, is_cta=False):
     highlights = highlights or []
     words = str(text).split()
@@ -115,21 +114,23 @@ def upload_to_yt(video_p, thumb_p, script):
         media_body=MediaFileUpload(video_p, chunksize=-1, resumable=True)
     ).execute()
     if os.path.exists(thumb_p):
-        youtube.thumbnails().set(videoId=req['id'], media_body=MediaFileUpload(thumb_p)).execute()
+        try: youtube.thumbnails().set(videoId=req['id'], media_body=MediaFileUpload(thumb_p)).execute()
+        except: pass
     return req['id']
 
 async def start_factory():
-    # 1. ANALYTICS STYLE PREFERENCE
+    # 1. ANALYTICS (Style learning)
     pref_style = "aggressive"
     if os.path.exists("analytics.json"):
         try:
             with open("analytics.json", "r") as f:
-                logs = json.load(f)
+                data = json.load(f)
+                logs = data if isinstance(data, list) else []
                 styles = [l.get("style") for l in logs if l.get("style")]
                 if styles: pref_style = max(set(styles), key=styles.count)
         except: pass
 
-    # 2. SCRIPT GENERATION
+    # 2. SCRIPTING
     script, final_topic, final_cat = None, None, None
     for _ in range(8):
         cat = random.choice(list(TOPIC_POOL.keys()))
@@ -145,10 +146,9 @@ async def start_factory():
             except: continue
     if not script: return print("❌ Script Fail")
 
-    # 3. BEATS ASSEMBLY (Hook -> Content -> Loop CTA)
+    # 3. BEATS
     hooks = script.get('hooks', [{'text': 'Stop Scrolling!', 'style': 'aggressive'}])
     hook = next((h for h in hooks if h.get('style')==pref_style), hooks[0])
-    
     beats = []
     beats.append({"text": hook['text'], "visuals": [hook['text']], "emotion": "shock"})
     for s in script.get('scenes', script.get('script', [])):
@@ -156,16 +156,15 @@ async def start_factory():
                       "emotion": s.get('emotion', 'awe'), "keywords": s.get('keywords', [])})
     beats.append({"text": script.get('loop_cta', 'Follow for more!'), "visuals": [final_topic], "emotion": "mystery", "is_cta": True})
 
-    # 4. RENDERING PIPELINE
+    # 4. RENDERING
     final_clips = []
     for idx, beat in enumerate(beats):
-        voice_data = get_cf("voice", beat['text'])
-        if not voice_data: continue
+        voice = get_cf("voice", beat['text'])
+        if not voice: continue
         v_path = f"cache/v_{idx}.mp3"
-        with open(v_path, "wb") as f: f.write(voice_data)
+        open(v_path, "wb").write(voice)
         audio = AudioFileClip(v_path)
         
-        # Micro-cuts: 1.6s interval for fast retention
         v_list = (beat['visuals'] * 3)[:max(2, int(audio.duration/1.6)+1)]
         clip_dur = audio.duration / len(v_list)
         scene_clips = []
@@ -173,24 +172,19 @@ async def start_factory():
             img_data = get_cf("image", prompt)
             if not img_data: continue
             i_path = f"cache/i_{idx}_{i}.png"
-            with open(i_path, "wb") as f: f.write(img_data)
-            
+            open(i_path, "wb").write(img_data)
             c = ImageClip(i_path).set_duration(clip_dur).resize(height=1920)
             c = apply_style(c, beat['emotion'])
-            
-            # --- RESTORED PATTERN INTERRUPT (Hook Only) ---
             if idx == 0 and i == 0:
                 c = apply_jitter(c) if random.random() > 0.5 else apply_rgb_glitch(c)
-            
-            # Ken Burns Zoom Effect
             z = random.choice([1.15, 0.9])
             c = c.fx(vfx.resize, lambda t: 1.0 + (z-1.0)*(t/clip_dur))
             scene_clips.append(c)
             
         if not scene_clips: continue
-        combined_v = concatenate_videoclips(scene_clips).set_audio(audio)
+        combined = concatenate_videoclips(scene_clips).set_audio(audio)
         subs = create_subs(beat['text'], audio.duration, beat.get('keywords', []), beat.get('is_cta'))
-        final_clips.append(CompositeVideoClip([combined_v, subs]))
+        final_clips.append(CompositeVideoClip([combined, subs]))
 
     # 5. EXPORT
     if not final_clips: return print("❌ No clips")
@@ -201,18 +195,25 @@ async def start_factory():
     thumb = get_cf("thumbnail", final_topic)
     if thumb: open("thumb.png", "wb").write(thumb)
 
-    # 6. UPLOAD & LOGGING
+    # 6. UPLOAD & ANALYTICS FIX
     try:
         vid_id = upload_to_yt("out.mp4", "thumb.png", script)
         print(f"🚀 SUCCESS: {vid_id}")
-        log = {"topic": final_topic, "category": final_cat, "style": hook['style'], "id": vid_id}
+        
+        log_entry = {"topic": final_topic, "category": final_cat, "style": hook['style'], "id": vid_id}
         current_logs = []
         if os.path.exists("analytics.json"):
-            try: current_logs = json.load(open("analytics.json"))
-            except: pass
-        current_logs.append(log)
-        json.dump(current_logs, open("analytics.json", "w"), indent=2)
-    except Exception as e: print(f"Upload Error: {e}")
+            with open("analytics.json", "r") as f:
+                try:
+                    content = json.load(f)
+                    current_logs = content if isinstance(content, list) else [content]
+                except: current_logs = []
+        
+        current_logs.append(log_entry)
+        with open("analytics.json", "w") as f:
+            json.dump(current_logs, f, indent=2)
+            
+    except Exception as e: print(f"Upload/Log Error: {e}")
 
     # 7. CLEANUP
     v_final.close()
