@@ -31,7 +31,7 @@ def get_creds():
     return Credentials.from_authorized_user_info(json.loads(TOKEN_JSON_STR))
 
 def sanitize_title(t):
-    t = re.sub(r'[^\w\s]', '', t)
+    t = re.sub(r'[^\w\s]', '', str(t))
     return t[:60]
 
 def get_cf(mode, prompt):
@@ -100,7 +100,7 @@ def apply_style(clip, emotion):
 
 def create_subs(text, duration, highlights, b_idx, is_cta=False):
     highlights = highlights or []
-    words = text.split()
+    words = str(text).split()
     if not words: return ColorClip((W,H), color=(0,0,0)).set_duration(duration)
     w_dur = duration / len(words)
     clips = []
@@ -124,9 +124,9 @@ def upload_to_yt(video_p, thumb_p, script):
         part="snippet,status",
         body={
             "snippet": {
-                "title": sanitize_title(script['title']),
-                "description": script['description'],
-                "tags": script['tags'].split(","),
+                "title": sanitize_title(script.get('title', 'Amazing Fact')),
+                "description": script.get('description', ''),
+                "tags": script.get('tags', '').split(","),
                 "categoryId": "27"
             },
             "status": {"privacyStatus": "public"}
@@ -147,7 +147,7 @@ async def start_factory():
                 raw = res.get('response', res) if isinstance(res, dict) else res
                 match = re.search(r"\{.*\}", str(raw), re.DOTALL)
                 script = json.loads(match.group())
-                if script and 'scenes' in script:
+                if script and ('scenes' in script or 'script' in script):
                     final_topic = sub_topic
                     final_category = cat
                     break
@@ -162,51 +162,70 @@ async def start_factory():
             if styles: pref = max(set(styles), key=styles.count)
     except: pass
 
-    hook = next((h for h in script['hooks'] if h['style']==pref), script['hooks'][0])
+    hooks = script.get('hooks', [{'text': 'Watch this!', 'style': 'aggressive'}])
+    hook = next((h for h in hooks if h.get('style')==pref), hooks[0])
+    
     final_clips = []
-    beats = [{"text": hook['text'], "visuals":[hook['text']], "emotion":"shock", "sfx":"boom"}] + script['scenes']
-    beats.append({"text": script['loop_cta'], "visuals":[final_topic], "emotion":"mystery", "is_cta":True, "sfx":"glitch"})
+    scenes = script.get('scenes', script.get('script', []))
+    
+    # Building Beats safely
+    beats = [{"text": hook.get('text', ''), "visuals":[hook.get('text', '')], "emotion":"shock", "sfx":"boom"}]
+    for s in scenes:
+        beats.append({
+            "text": s.get('text', s.get('dialogue', '')),
+            "visuals": s.get('visuals', [final_topic]),
+            "emotion": s.get('emotion', 'awe'),
+            "keywords": s.get('keywords', [])
+        })
+    
+    beats.append({"text": script.get('loop_cta', 'Follow for more!'), "visuals":[final_topic], "emotion":"mystery", "is_cta":True, "sfx":"glitch"})
 
     for idx, beat in enumerate(beats):
+        if not beat['text']: continue
         voice = get_cf("voice", beat['text'])
         if not voice: continue
+        
         v_path = f"cache/v_{idx}.mp3"
         with open(v_path, "wb") as f: f.write(voice)
         audio = AudioFileClip(v_path)
+        
         num_v = max(2, int(audio.duration/2)+1)
         v_list = (beat.get("visuals",[final_topic])*5)[:num_v]
         clip_dur = audio.duration/num_v
         scene_list = []
+        
         for i, p in enumerate(v_list):
             img = get_cf("image", p)
             if not img: continue
             i_path = f"cache/i_{idx}_{i}.png"
             with open(i_path, "wb") as f: f.write(img)
             c = ImageClip(i_path).set_duration(clip_dur).resize(height=1920)
-            c = apply_style(c, beat['emotion'])
-            if i==0 and beat['emotion']=="shock":
+            c = apply_style(c, beat.get('emotion', 'awe'))
+            if i==0 and beat.get('emotion')=="shock":
                 c = apply_jitter(c) if random.random()>0.5 else apply_rgb_glitch(c)
             z = random.choice([1.15, 0.9])
             c = c.fx(vfx.resize, lambda t: 1.0 + (z-1.0)*(t/clip_dur))
             scene_list.append(c)
+            
         if not scene_list: continue
         bv = concatenate_videoclips(scene_list).set_audio(audio)
-        sfx_f = f"{beat.get('sfx','whoosh')}.mp3"
-        if os.path.exists(sfx_f):
-            s_audio = AudioFileClip(sfx_f).volumex(0.4)
-            bv = bv.set_audio(CompositeAudioClip([bv.audio, s_audio]))
         subs = create_subs(beat['text'], audio.duration, beat.get("keywords",[]), idx, beat.get("is_cta",False))
         final_clips.append(CompositeVideoClip([bv, subs]))
 
+    if not final_clips: return print("❌ No clips to assemble.")
+    
     v = concatenate_videoclips(final_clips, method="compose")
     v = v.subclip(0, min(v.duration, 59.5))
     v.write_videofile("out.mp4", fps=24, codec="libx264", audio_codec="aac")
-    thumb_data = get_cf("thumbnail", script.get('thumb_prompt', final_topic))
+    
+    thumb_prompt = script.get('thumb_prompt', final_topic)
+    thumb_data = get_cf("thumbnail", thumb_prompt)
     if thumb_data:
         with open("thumb.png","wb") as f: f.write(thumb_data)
+        
     try:
         vid_id = upload_to_yt("out.mp4", "thumb.png", script)
-        log = {"topic": final_topic, "category": final_category, "style": hook['style'], "id": vid_id}
+        log = {"topic": final_topic, "category": final_category, "style": hook.get('style'), "id": vid_id}
         logs = []
         if os.path.exists("analytics.json"):
             with open("analytics.json","r") as f:
@@ -215,6 +234,7 @@ async def start_factory():
         logs.append(log)
         with open("analytics.json","w") as f: json.dump(logs, f, indent=2)
     except Exception as e: print("Upload failed:", e)
+    
     v.close()
     for c in final_clips: c.close()
 
