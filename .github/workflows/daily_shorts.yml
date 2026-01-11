@@ -31,8 +31,7 @@ jobs:
       - name: Run Factory
         env:
           CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
-          # The quotes here help prevent shell parsing issues
-          TOKEN_JSON: '${{ secrets.TOKEN_JSON }}'
+          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
         run: python main.py
 
       - name: Save Analytics
