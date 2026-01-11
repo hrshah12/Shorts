@@ -7,7 +7,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# --- ENVIRONMENT & CONFIG ---
+# --- CONFIG ---
 if not hasattr(PIL.Image, 'ANTIALIAS'):
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 os.environ["IMAGEIO_FFMPEG_EXE"] = "ffmpeg"
@@ -15,7 +15,7 @@ W, H = 1080, 1920
 CF_URL = os.getenv("CF_WORKER_URL")
 TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
 
-# --- VFX ENGINE ---
+# --- VFX LAYERS ---
 
 def apply_callout_label(clip, text, coords):
     tx, ty = int(coords[0] * W), int(coords[1] * H)
@@ -54,7 +54,7 @@ def apply_vector_flow(clip, direction='horizontal'):
         return np.clip(frame * mask, 0, 255).astype('uint8')
     return clip.fl(flow_filter)
 
-# --- UTILITIES ---
+# --- UTILS ---
 
 def get_creds():
     raw = TOKEN_JSON_STR.strip().strip("'").strip('"')
@@ -62,17 +62,10 @@ def get_creds():
     return Credentials.from_authorized_user_info(info)
 
 def repair_json(raw_str):
-    """Aggressively finds, cleans, and attempts to repair JSON."""
-    # Strip Markdown and find first {
     clean = re.sub(r"```json|```", "", raw_str)
-    start_idx = clean.find('{')
-    end_idx = clean.rfind('}')
-    if start_idx == -1 or end_idx == -1: return None
-    json_body = clean[start_idx:end_idx + 1]
-    
-    # Simple unescaped double quote fix
-    # Replaces quotes inside strings with single quotes (naive but effective for most AI hallucinations)
-    return json_body
+    start = clean.find('{')
+    end = clean.rfind('}')
+    return clean[start:end+1] if start != -1 and end != -1 else None
 
 def get_cf(mode, prompt):
     os.makedirs("cache", exist_ok=True)
@@ -83,7 +76,7 @@ def get_cf(mode, prompt):
     if os.path.exists(cache_path):
         if mode == 'text': 
             with open(cache_path, 'r') as f: return f.read()
-        with open(cache_path, 'rb') as f: return f.read()
+        return open(cache_path, 'rb').read()
 
     url = f"{CF_URL}/?mode={mode}&prompt={requests.utils.quote(str(prompt))}"
     
@@ -102,7 +95,7 @@ def get_cf(mode, prompt):
             with open(cache_path, 'w') as f: f.write(full_text)
             return full_text
         except Exception as e:
-            print(f"❌ Worker Streaming Error: {e}")
+            print(f"❌ Worker Timeout: {e}")
             return None
 
     r = requests.get(url, timeout=180)
@@ -117,7 +110,7 @@ def create_subs(text, duration, highlights, is_hook=False):
     clips = []
     for i, word in enumerate(words):
         is_key = any(h.lower() in word.lower() for h in (highlights or []))
-        f_size = 155 if (is_hook and is_key) else 125 if is_hook else 110
+        f_size = 150 if (is_hook and is_key) else 125 if is_hook else 110
         f_color = '#FFFF00' if is_hook else '#00FF00' if is_key else 'white'
         txt = TextClip(word.upper(), fontsize=f_size, color=f_color, font='DejaVu-Sans-Bold',
                         stroke_width=3, stroke_color='black', method='caption', size=(W*0.8, None))
@@ -125,11 +118,11 @@ def create_subs(text, duration, highlights, is_hook=False):
         clips.append(txt.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
     return CompositeVideoClip(clips, size=(W,H))
 
-# --- MAIN PIPELINE ---
+# --- MAIN ---
 
 async def start_factory():
-    topic = random.choice(["Jet Engine working", "Railgun Physics", "Nuclear Fusion Ignition"])
-    print(f"🎬 PRODUCTION STARTED: {topic}")
+    topic = random.choice(["How a Railgun fires", "Jet Engine Ignition", "Nuclear Fusion Core"])
+    print(f"🎬 PRODUCTION: {topic}")
     
     raw_res = get_cf("text", topic)
     if not raw_res: return
@@ -138,14 +131,14 @@ async def start_factory():
         json_str = repair_json(raw_res)
         data = json.loads(json_str)
     except Exception as e:
-        print(f"❌ Final Parsing Error: {e}\nRaw JSON Segment: {raw_res[:150]}")
+        print(f"❌ JSON Error: {e}")
         return
 
     final_clips = []
     for idx, s in enumerate(data['scenes']):
         is_hook = (idx == 0)
         voice = get_cf("voice", s['narration'])
-        img = get_cf("image", f"Object {data.get('Anchor_ID', 'OBJ')}: {s['visual_desc']}")
+        img = get_cf("image", f"Object {data.get('Anchor_ID', 'ID')}: {s['visual_desc']}")
         
         if not voice or not img: continue
         
@@ -156,13 +149,12 @@ async def start_factory():
         audio = AudioFileClip(v_p)
         c = ImageClip(i_p).set_duration(audio.duration)
         
-        # VFX STACK
+        # VFX
         c = apply_stateful_zoom(c, idx, coords=s.get('focus_coords', [0.5, 0.5]))
         c = apply_vector_flow(c, direction=s.get('flow_vec', 'horizontal'))
         c = apply_callout_label(c, s.get('target_part', 'Detail'), s.get('focus_coords', [0.5, 0.5]))
         
         if is_hook:
-            # Syntax Corrected: lum_contrast(frame, lum, contrast)
             c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
         subs = create_subs(s['narration'], audio.duration, s.get('keywords', []), is_hook)
