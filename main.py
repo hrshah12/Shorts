@@ -28,13 +28,17 @@ TOPIC_POOL = {
 
 # --- HELPERS ---
 def get_creds():
-    if not TOKEN_JSON_STR:
+    if not TOKEN_JSON_STR or len(TOKEN_JSON_STR.strip()) == 0:
+        print("❌ ERROR: TOKEN_JSON secret is EMPTY in GitHub Settings.")
         raise ValueError("TOKEN_JSON environment variable is empty")
+    
     try:
-        info = json.loads(TOKEN_JSON_STR)
+        # Remove accidental single/double quotes around the JSON string
+        cleaned_json = TOKEN_JSON_STR.strip().strip("'").strip('"')
+        info = json.loads(cleaned_json)
         return Credentials.from_authorized_user_info(info)
     except json.JSONDecodeError as e:
-        print(f"Failed to decode TOKEN_JSON: {e}")
+        print(f"❌ ERROR: TOKEN_JSON is not valid JSON. First 10 chars: {TOKEN_JSON_STR[:10]}")
         raise
 
 def sanitize_title(t):
@@ -126,31 +130,27 @@ def create_subs(text, duration, highlights, b_idx, is_cta=False):
     return CompositeVideoClip(clips, size=(W,H))
 
 def upload_to_yt(video_p, thumb_p, script):
-    try:
-        creds = get_creds()
-        youtube = build("youtube", "v3", credentials=creds)
-        
-        insert_req = youtube.videos().insert(
-            part="snippet,status",
-            body={
-                "snippet": {
-                    "title": sanitize_title(script.get('title', 'Daily Discovery')),
-                    "description": script.get('description', ''),
-                    "tags": script.get('tags', '').split(",") if isinstance(script.get('tags'), str) else [],
-                    "categoryId": "27"
-                },
-                "status": {"privacyStatus": "public"}
+    creds = get_creds()
+    youtube = build("youtube", "v3", credentials=creds)
+    
+    insert_req = youtube.videos().insert(
+        part="snippet,status",
+        body={
+            "snippet": {
+                "title": sanitize_title(script.get('title', 'Daily Discovery')),
+                "description": script.get('description', ''),
+                "tags": script.get('tags', '').split(",") if isinstance(script.get('tags'), str) else [],
+                "categoryId": "27"
             },
-            media_body=MediaFileUpload(video_p, chunksize=-1, resumable=True)
-        ).execute()
-        
-        if os.path.exists(thumb_p):
-            youtube.thumbnails().set(videoId=insert_req['id'], media_body=MediaFileUpload(thumb_p)).execute()
-        
-        return insert_req['id']
-    except Exception as e:
-        print(f"YouTube Upload Logic Error: {e}")
-        raise
+            "status": {"privacyStatus": "public"}
+        },
+        media_body=MediaFileUpload(video_p, chunksize=-1, resumable=True)
+    ).execute()
+    
+    if os.path.exists(thumb_p):
+        youtube.thumbnails().set(videoId=insert_req['id'], media_body=MediaFileUpload(thumb_p)).execute()
+    
+    return insert_req['id']
 
 async def start_factory():
     script, final_topic, final_category = None, None, None
@@ -197,33 +197,18 @@ async def start_factory():
     for idx, beat in enumerate(beats):
         if not beat['text']: continue
         voice = get_cf("voice", beat['text'])
-        if not voice: continue
+        img_data = get_cf("image", beat['visuals'][0])
+        if not voice or not img_data: continue
         
-        v_path = f"cache/v_{idx}.mp3"
+        v_path, i_path = f"cache/v_{idx}.mp3", f"cache/i_{idx}.png"
         with open(v_path, "wb") as f: f.write(voice)
+        with open(i_path, "wb") as f: f.write(img_data)
+        
         audio = AudioFileClip(v_path)
-        
-        v_list = (beat.get("visuals",[final_topic])*5)[:max(2, int(audio.duration/2)+1)]
-        clip_dur = audio.duration/len(v_list)
-        scene_list = []
-        
-        for i, p in enumerate(v_list):
-            img = get_cf("image", p)
-            if not img: continue
-            i_path = f"cache/i_{idx}_{i}.png"
-            with open(i_path, "wb") as f: f.write(img)
-            c = ImageClip(i_path).set_duration(clip_dur).resize(height=1920)
-            c = apply_style(c, beat.get('emotion', 'awe'))
-            if i==0 and beat.get('emotion')=="shock":
-                c = apply_jitter(c) if random.random()>0.5 else apply_rgb_glitch(c)
-            z = random.choice([1.15, 0.9])
-            c = c.fx(vfx.resize, lambda t: 1.0 + (z-1.0)*(t/clip_dur))
-            scene_list.append(c)
-            
-        if not scene_list: continue
-        bv = concatenate_videoclips(scene_list).set_audio(audio)
+        c = ImageClip(i_path).set_duration(audio.duration).resize(height=1920)
+        c = apply_style(c, beat.get('emotion', 'awe')).set_audio(audio)
         subs = create_subs(beat['text'], audio.duration, beat.get("keywords",[]), idx, beat.get("is_cta",False))
-        final_clips.append(CompositeVideoClip([bv, subs]))
+        final_clips.append(CompositeVideoClip([c, subs]))
 
     if not final_clips: return print("❌ No video clips created.")
     
@@ -238,7 +223,8 @@ async def start_factory():
     try:
         vid_id = upload_to_yt("out.mp4", "thumb.png", script)
         print(f"🚀 Success! Video ID: {vid_id}")
-        log = {"topic": final_topic, "category": final_category, "style": hook.get('style'), "id": vid_id}
+        # Save analytics
+        log = {"topic": final_topic, "category": final_category, "id": vid_id}
         logs = []
         if os.path.exists("analytics.json"):
             with open("analytics.json","r") as f:
@@ -250,7 +236,6 @@ async def start_factory():
         print(f"Upload phase failed: {e}")
     
     v.close()
-    for c in final_clips: c.close()
 
 if __name__ == "__main__":
     asyncio.run(start_factory())
