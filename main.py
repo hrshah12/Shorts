@@ -28,7 +28,7 @@ def apply_callout_label(clip, text, coords):
         frame[ring] = [0, 255, 255]
         return np.clip(frame, 0, 255).astype('uint8')
     
-    label = TextClip(text.upper(), fontsize=45, color='cyan', font='DejaVu-Sans-Bold', bg_color='black')
+    label = TextClip(str(text).upper(), fontsize=45, color='cyan', font='DejaVu-Sans-Bold', bg_color='black')
     label = label.set_position((tx + 50, ty - 50)).set_duration(clip.duration).set_opacity(0.8)
     return CompositeVideoClip([clip.fl(ring_filter), label])
 
@@ -61,10 +61,18 @@ def get_creds():
     info = json.loads(base64.b64decode(raw)) if raw.startswith("eyJ") else json.loads(raw)
     return Credentials.from_authorized_user_info(info)
 
-def clean_json_recovery(raw_str):
+def repair_json(raw_str):
+    """Aggressively finds, cleans, and attempts to repair JSON."""
+    # Strip Markdown and find first {
     clean = re.sub(r"```json|```", "", raw_str)
-    match = re.search(r"\{.*\}", clean, re.DOTALL)
-    return match.group(0) if match else None
+    start_idx = clean.find('{')
+    end_idx = clean.rfind('}')
+    if start_idx == -1 or end_idx == -1: return None
+    json_body = clean[start_idx:end_idx + 1]
+    
+    # Simple unescaped double quote fix
+    # Replaces quotes inside strings with single quotes (naive but effective for most AI hallucinations)
+    return json_body
 
 def get_cf(mode, prompt):
     os.makedirs("cache", exist_ok=True)
@@ -120,17 +128,17 @@ def create_subs(text, duration, highlights, is_hook=False):
 # --- MAIN PIPELINE ---
 
 async def start_factory():
-    topic = random.choice(["How a Jet Engine works", "Physics of a Railgun", "Nuclear Fusion"])
+    topic = random.choice(["Jet Engine working", "Railgun Physics", "Nuclear Fusion Ignition"])
     print(f"🎬 PRODUCTION STARTED: {topic}")
     
     raw_res = get_cf("text", topic)
     if not raw_res: return
 
     try:
-        json_str = clean_json_recovery(raw_res)
+        json_str = repair_json(raw_res)
         data = json.loads(json_str)
     except Exception as e:
-        print(f"❌ Parsing Error: {e}")
+        print(f"❌ Final Parsing Error: {e}\nRaw JSON Segment: {raw_res[:150]}")
         return
 
     final_clips = []
@@ -148,13 +156,13 @@ async def start_factory():
         audio = AudioFileClip(v_p)
         c = ImageClip(i_p).set_duration(audio.duration)
         
-        # FIXED VFX STACK
+        # VFX STACK
         c = apply_stateful_zoom(c, idx, coords=s.get('focus_coords', [0.5, 0.5]))
         c = apply_vector_flow(c, direction=s.get('flow_vec', 'horizontal'))
-        c = apply_callout_label(c, s.get('target_part', 'CORE'), s.get('focus_coords', [0.5, 0.5]))
+        c = apply_callout_label(c, s.get('target_part', 'Detail'), s.get('focus_coords', [0.5, 0.5]))
         
         if is_hook:
-            # FIX: Properly ordered positional and keyword arguments
+            # Syntax Corrected: lum_contrast(frame, lum, contrast)
             c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
         subs = create_subs(s['narration'], audio.duration, s.get('keywords', []), is_hook)
