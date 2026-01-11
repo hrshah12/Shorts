@@ -1,9 +1,6 @@
-numpy==1.26.4
 moviepy==1.0.3
 requests==2.31.0
-google-api-python-client==2.116.0
+google-api-python-client==2.111.0
 google-auth-oauthlib==1.2.0
-google-auth-httplib2==0.2.0
+numpy==1.26.4
 Pillow==10.2.0
-imageio==2.33.1
-proglog==0.1.10
