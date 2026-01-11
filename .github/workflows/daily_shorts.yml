@@ -1,7 +1,7 @@
-name: Daily Shorts Generator
+name: Generate Daily Short
 on:
   schedule:
-    - cron: '0 10 * * *' # Runs at 10 AM UTC daily
+    - cron: '0 12 * * *'
   workflow_dispatch:
 
 jobs:
@@ -9,20 +9,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v3
-      - name: Set up Python
+      - name: Setup Python
         uses: actions/setup-python@v4
         with:
           python-version: '3.10'
-      - name: Install ImageMagick
-        run: sudo apt-get install imagemagick
-      - name: Install Dependencies
+          
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick ffmpeg
+          # IMPORTANT: FIX IMAGEMAGICK SECURITY POLICY FOR GITHUB
+          sudo sed -i 's/rights="none" pattern="PDF"/rights="read|write" pattern="PDF"/' /etc/ImageMagick-6/policy.xml
+          
+      - name: Install Python Libs
         run: pip install -r requirements.txt
+        
       - name: Run Generator
+        env:
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
         run: python main.py
-      - name: Commit Files
+        
+      - name: Save Tracking Files
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add .
-          git commit -m "Auto-update used topics and analytics"
+          git add used_topics.json analytics.json
+          git commit -m "Update analytics [skip ci]" || echo "No changes"
           git push
