@@ -1,15 +1,17 @@
-import json, os
+import json, datetime
 
 class Analytics:
-    def __init__(self, file="analytics.json"):
-        self.file = file
-        self.data = self._load()
-
-    def _load(self):
-        if os.path.exists(self.file):
-            with open(self.file, 'r') as f: return json.load(f)
-        return {"history": []}
-
-    def log(self, title, topic):
-        self.data["history"].append({"title": title, "topic": topic})
-        with open(self.file, "w") as f: json.dump(self.data, f, indent=2)
+    def log_video(self, topic, cat):
+        log = {
+            "date": str(datetime.datetime.now()),
+            "topic": topic,
+            "category": cat,
+            "status": "Generated"
+        }
+        try:
+            with open("analytics.json", "r+") as f:
+                data = json.load(f)
+                data.append(log)
+                f.seek(0); json.dump(data, f)
+        except:
+            with open("analytics.json", "w") as f: json.dump([log], f)
