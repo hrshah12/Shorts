@@ -2,7 +2,7 @@ name: Viral Factory
 
 on:
   schedule:
-    - cron: '0 14 * * *' # Daily at 2 PM UTC
+    - cron: '0 14 * * *'
   workflow_dispatch:
 
 jobs:
@@ -22,7 +22,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg imagemagick
-          # CRITICAL: Overwrite ImageMagick security policy to allow text rendering
           sudo sed -i 's/rights="none" pattern="@\*"/rights="read|write" pattern="@*"/g' /etc/ImageMagick-6/policy.xml
           sudo sed -i 's/rights="none" pattern="LABEL"/rights="read|write" pattern="LABEL"/g' /etc/ImageMagick-6/policy.xml
 
