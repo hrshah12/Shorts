@@ -28,8 +28,9 @@ def apply_callout_label(clip, text, coords):
         dist = np.sqrt((X - tx)**2 + (Y - ty)**2)
         pulse = 35 + 10 * np.sin(6 * t)
         ring = (dist > pulse - 3) & (dist < pulse + 3)
-        frame[ring] = [0, 255, 255]
+        frame[ring] = [0, 255, 255] # Cyan ring
         return np.clip(frame, 0, 255).astype('uint8')
+    
     label = TextClip(str(text).upper(), fontsize=45, color='cyan', font='DejaVu-Sans-Bold', bg_color='black')
     label = label.set_position((tx + 50, ty - 50)).set_duration(clip.duration).set_opacity(0.8)
     return CompositeVideoClip([clip.fl(ring_filter), label])
@@ -71,80 +72,76 @@ def get_cf(mode, prompt, scene_idx=None, traits=None, retries=3):
         try:
             r = requests.get(url, timeout=120)
             if r.status_code == 200:
-                # Validate PNG header if fetching image
                 if mode == 'image' and not r.content[:8] == b'\x89PNG\r\n\x1a\n':
-                    raise ValueError("Invalid Image Header")
+                    raise ValueError("Invalid PNG")
                 return r.json() if mode == 'text' else r.content
-            
-            wait_time = (attempt + 1) * 15
-            print(f"   ⚠️ Worker Busy ({r.status_code}). Retrying in {wait_time}s...")
-            time.sleep(wait_time)
-        except Exception as e:
-            print(f"   ⚠️ {mode.upper()} Request Error: {e}")
+            time.sleep((attempt + 1) * 10)
+        except:
             time.sleep(5)
     return None
 
 def create_placeholder(text):
     img = Image.new('RGB', (W, H), color=(10, 15, 25))
     d = ImageDraw.Draw(img)
-    d.text((W//2 - 100, H//2), f"GENERATING: {text[:20]}...", fill=(0, 255, 255))
+    d.text((W//2 - 100, H//2), f"LOADING {text[:15]}...", fill=(0, 255, 255))
     return np.array(img)
 
-# --- PRODUCTION ---
+# --- MAIN ---
 
 async def start_factory():
-    topic = random.choice(["SpaceX Raptor Engine", "Fusion Ignition", "Quantum Bit Logic"])
+    topic = random.choice(["Fusion Ignition", "Quantum Computing", "Ion Thruster"])
     print(f"🎬 PRODUCTION: {topic}")
 
     meta = clean_json_extract(get_cf("text", topic, scene_idx="meta"))
     if not meta: return print("❌ Meta Failure")
     
-    traits = meta.get('anchor_traits', 'industrial engineering detail')
+    traits = meta.get('anchor_traits', 'technical components')
     final_clips = []
     
     for idx in range(1, 5):
-        print(f"   Processing Scene {idx}/4...")
+        print(f"   Building Scene {idx}/4...")
         s = clean_json_extract(get_cf("text", topic, scene_idx=idx, traits=traits))
         if not s: continue
         
-        voice_data = get_cf("voice", s.get('nar', ''))
+        v_data = get_cf("voice", s.get('nar', ''))
         time.sleep(2)
-        img_data = get_cf("image", f"Object {meta.get('id', 'ID')}, {traits}, {s.get('vis', '')}")
+        i_data = get_cf("image", f"Object {meta.get('id', 'ID')}, {traits}, {s.get('vis', '')}")
         
-        if not voice_data: continue
+        if not v_data: continue
         
         v_path = f"v_{idx}.mp3"
-        with open(v_path, "wb") as f: f.write(voice_data)
+        with open(v_path, "wb") as f: f.write(v_data)
         
-        if img_data:
-            with open(f"i_{idx}.png", "wb") as f: f.write(img_data)
-            img_array = np.array(Image.open(f"i_{idx}.png").convert("RGB"))
+        if i_data:
+            with open(f"i_{idx}.png", "wb") as f: f.write(i_data)
+            img_arr = np.array(Image.open(f"i_{idx}.png").convert("RGB"))
         else:
-            img_array = create_placeholder(s.get('vis', 'Component'))
+            img_arr = create_placeholder(s.get('vis', 'System'))
         
         audio = AudioFileClip(v_path)
-        c = ImageClip(img_array).set_duration(audio.duration)
+        c = ImageClip(img_arr).set_duration(audio.duration)
         
-        # Apply VFX
+        # FIXED: Correct way to apply lum_contrast in MoviePy
+        # We apply it to the clip, not inside a fl() lambda on a numpy array
+        if idx == 1:
+            c = c.fx(lum_contrast, lum=0, contrast=0.5)
+
         c = apply_stateful_zoom(c, idx-1, coords=s.get('foc', [0.5, 0.5]))
         c = apply_callout_label(c, s.get('part', 'DETAIL'), s.get('foc', [0.5, 0.5]))
-        
-        if idx == 1:
-            c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
         # Text Overlay
         words = str(s.get('nar', '')).split()
         w_dur = audio.duration / len(words)
-        txt_clips = []
+        txts = []
         for i, word in enumerate(words):
             is_key = any(k.lower() in word.lower() for k in s.get('keys', []))
-            t_clip = TextClip(word.upper(), fontsize=130 if is_key else 110,
-                              color='yellow' if is_key else 'white', font='DejaVu-Sans-Bold',
-                              method='caption', size=(W*0.8, None))
-            t_clip = t_clip.set_start(i*w_dur).set_duration(w_dur).set_position(('center', H*0.75))
-            txt_clips.append(t_clip.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
+            t = TextClip(word.upper(), fontsize=130 if is_key else 110,
+                         color='yellow' if is_key else 'white', font='DejaVu-Sans-Bold',
+                         method='caption', size=(W*0.8, None))
+            t = t.set_start(i*w_dur).set_duration(w_dur).set_position(('center', H*0.75))
+            txts.append(t.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
         
-        final_clips.append(CompositeVideoClip([c] + txt_clips, size=(W,H)).set_audio(audio))
+        final_clips.append(CompositeVideoClip([c] + txts, size=(W,H)).set_audio(audio))
         time.sleep(5)
 
     if not final_clips: return
