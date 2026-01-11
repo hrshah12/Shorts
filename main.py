@@ -7,7 +7,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# --- PILLOW COMPATIBILITY FIX ---
+# --- PILLOW FIX ---
 if not hasattr(PIL.Image, 'ANTIALIAS'):
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 
@@ -28,18 +28,12 @@ TOPIC_POOL = {
 
 # --- HELPERS ---
 def get_creds():
-    if not TOKEN_JSON_STR:
-        raise ValueError("TOKEN_JSON secret is EMPTY.")
+    if not TOKEN_JSON_STR: raise ValueError("TOKEN_JSON EMPTY")
     try:
-        raw_val = TOKEN_JSON_STR.strip().strip("'").strip('"')
-        info = json.loads(base64.b64decode(raw_val)) if raw_val.startswith("eyJ") else json.loads(raw_val)
+        raw = TOKEN_JSON_STR.strip().strip("'").strip('"')
+        info = json.loads(base64.b64decode(raw)) if raw.startswith("eyJ") else json.loads(raw)
         return Credentials.from_authorized_user_info(info)
-    except Exception as e:
-        print(f"❌ AUTH ERROR: {e}")
-        raise
-
-def sanitize_title(t):
-    return re.sub(r'[^\w\s]', '', str(t))[:60]
+    except Exception as e: print(f"Auth Error: {e}"); raise
 
 def get_cf(mode, prompt):
     os.makedirs("cache", exist_ok=True)
@@ -47,8 +41,7 @@ def get_cf(mode, prompt):
     ext = 'json' if mode == 'text' else 'png' if mode in ['image','thumbnail'] else 'mp3'
     cache_path = f"cache/{mode}_{cache_key}.{ext}"
     if os.path.exists(cache_path):
-        try:
-            return json.load(open(cache_path)) if mode == 'text' else open(cache_path, 'rb').read()
+        try: return json.load(open(cache_path)) if mode == 'text' else open(cache_path, 'rb').read()
         except: pass
     try:
         r = requests.get(f"{CF_URL}/?mode={mode}&prompt={requests.utils.quote(prompt)}", timeout=120)
@@ -62,122 +55,98 @@ def get_cf(mode, prompt):
     return None
 
 # --- VISUAL FX ---
-def apply_rgb_glitch(clip):
-    def glitch(get_frame, t):
-        frame = get_frame(t).copy()
-        if 0.1 < t < 0.25:
-            frame[:, :, 0] = np.roll(frame[:, :, 0], 15, axis=1)
-            frame[:, :, 2] = np.roll(frame[:, :, 2], -15, axis=1)
-        return frame
-    return clip.fl(glitch)
-
-def apply_jitter(clip):
-    def shake(get_frame, t):
-        f = get_frame(t)
-        return np.roll(np.roll(f, random.randint(-8,8), axis=1), random.randint(-8,8), axis=0)
-    return clip.fl(shake)
-
-def apply_style(clip, emotion):
-    if emotion == "shock": return lum_contrast(clip, lum=10, contrast=0.5).fx(colorx, 1.3)
-    if emotion in ["mystery","horror"]: return lum_contrast(clip, lum=-30, contrast=0.4)
-    if emotion in ["awe","inspiration"]: return lum_contrast(clip, lum=5, contrast=0.2).fx(colorx, 1.4)
-    return clip
+def apply_glitch(clip, mode="jitter"):
+    if mode == "jitter":
+        return clip.fl(lambda gf, t: np.roll(np.roll(gf(t), random.randint(-10,10), axis=1), random.randint(-10,10), axis=0))
+    return clip.fl(lambda gf, t: (np.roll(gf(t), 15, axis=1) if 0.1<t<0.2 else gf(t)))
 
 def create_subs(text, duration, highlights, is_cta=False):
-    highlights = highlights or []
     words = str(text).split()
     if not words: return ColorClip((W,H), color=(0,0,0), duration=duration)
     w_dur = duration / len(words)
     clips = []
     for i, word in enumerate(words):
-        clean_word = word.lower().strip(",.!?")
-        is_key = clean_word in [w.lower() for w in highlights]
-        f_size = 140 if is_cta else (125 if is_key else 105)
-        f_color = 'orange' if is_cta else ('yellow' if is_key else 'white')
+        is_key = word.lower().strip(",.!?") in [w.lower() for w in (highlights or [])]
+        f_size, f_color = (145, 'orange') if is_cta else (130, 'yellow') if is_key else (110, 'white')
         txt = TextClip(word.upper(), fontsize=f_size, color=f_color, font='DejaVu-Sans-Bold',
                         stroke_width=3, stroke_color='black', size=(W*0.8,None), method='caption')
         txt = txt.set_start(i*w_dur).set_duration(w_dur).set_position(('center', H*0.65))
-        scale_val = 1.25 if is_key or is_cta else 1.1
-        txt = txt.fx(vfx.resize, lambda t: 1.0 + (scale_val-1.0)*(t/w_dur))
+        # Retention Pulse
+        p = 1.3 if is_key or is_cta else 1.15
+        txt = txt.fx(vfx.resize, lambda t: 1.0 + (p-1.0)*(t/w_dur))
         clips.append(txt)
     return CompositeVideoClip(clips, size=(W,H))
 
-def upload_to_yt(video_p, thumb_p, script):
-    creds = get_creds()
-    youtube = build("youtube", "v3", credentials=creds)
-    req = youtube.videos().insert(
-        part="snippet,status",
-        body={
-            "snippet": {"title": sanitize_title(script.get('title', 'Daily Discovery')), "description": script.get('description', ''), "categoryId": "27"},
-            "status": {"privacyStatus": "public"}
-        },
-        media_body=MediaFileUpload(video_p, chunksize=-1, resumable=True)
-    ).execute()
-    if os.path.exists(thumb_p):
-        try: youtube.thumbnails().set(videoId=req['id'], media_body=MediaFileUpload(thumb_p)).execute()
-        except: pass
-    return req['id']
-
 async def start_factory():
-    # 1. ANALYTICS (Style learning)
+    # 1. ANALYTICS & SCRIPT (Improved Parsing)
     pref_style = "aggressive"
     if os.path.exists("analytics.json"):
         try:
-            with open("analytics.json", "r") as f:
-                data = json.load(f)
-                logs = data if isinstance(data, list) else []
+            logs = json.load(open("analytics.json"))
+            if isinstance(logs, list):
                 styles = [l.get("style") for l in logs if l.get("style")]
                 if styles: pref_style = max(set(styles), key=styles.count)
         except: pass
 
-    # 2. SCRIPTING
     script, final_topic, final_cat = None, None, None
-    for _ in range(8):
+    for _ in range(10):
         cat = random.choice(list(TOPIC_POOL.keys()))
         topic = random.choice(TOPIC_POOL[cat])
         res = get_cf("text", topic)
         if res:
             try:
+                # Robust extraction: look for scenes, script, or content keys
                 raw = res.get('response', res) if isinstance(res, dict) else res
                 match = re.search(r"\{.*\}", str(raw), re.DOTALL)
-                script = json.loads(match.group())
-                final_topic, final_cat = topic, cat
-                break
+                s = json.loads(match.group())
+                content = s.get('scenes', s.get('script', s.get('content', [])))
+                if len(content) > 2: # Ensure we have actual scenes
+                    script, final_topic, final_cat = s, topic, cat
+                    break
             except: continue
-    if not script: return print("❌ Script Fail")
+    
+    if not script: return print("❌ No valid script found.")
 
-    # 3. BEATS
-    hooks = script.get('hooks', [{'text': 'Stop Scrolling!', 'style': 'aggressive'}])
+    # 2. BEATS (Hook -> Body -> Loop)
+    hooks = script.get('hooks', [{'text': 'LISTEN UP!', 'style': 'aggressive'}])
     hook = next((h for h in hooks if h.get('style')==pref_style), hooks[0])
+    
     beats = []
-    beats.append({"text": hook['text'], "visuals": [hook['text']], "emotion": "shock"})
-    for s in script.get('scenes', script.get('script', [])):
-        beats.append({"text": s.get('text', ''), "visuals": s.get('visuals', [final_topic]), 
+    # Hook
+    beats.append({"text": hook['text'], "visuals": [hook['text']], "emotion": "shock", "type": "hook"})
+    # Content (Body)
+    content = script.get('scenes', script.get('script', script.get('content', [])))
+    for s in content:
+        beats.append({"text": s.get('text', s.get('dialogue', '')), 
+                      "visuals": s.get('visuals', [final_topic]), 
                       "emotion": s.get('emotion', 'awe'), "keywords": s.get('keywords', [])})
+    # Loop CTA
     beats.append({"text": script.get('loop_cta', 'Follow for more!'), "visuals": [final_topic], "emotion": "mystery", "is_cta": True})
 
-    # 4. RENDERING
+    # 3. RENDER
     final_clips = []
     for idx, beat in enumerate(beats):
         voice = get_cf("voice", beat['text'])
         if not voice: continue
-        v_path = f"cache/v_{idx}.mp3"
-        open(v_path, "wb").write(voice)
-        audio = AudioFileClip(v_path)
+        v_p = f"cache/v_{idx}.mp3"
+        open(v_p, "wb").write(voice)
+        audio = AudioFileClip(v_p)
         
-        v_list = (beat['visuals'] * 3)[:max(2, int(audio.duration/1.6)+1)]
+        # Force micro-cuts: Every 1.5 seconds max
+        v_list = (beat['visuals'] * 5)[:max(2, int(audio.duration/1.5)+1)]
         clip_dur = audio.duration / len(v_list)
         scene_clips = []
         for i, prompt in enumerate(v_list):
-            img_data = get_cf("image", prompt)
-            if not img_data: continue
-            i_path = f"cache/i_{idx}_{i}.png"
-            open(i_path, "wb").write(img_data)
-            c = ImageClip(i_path).set_duration(clip_dur).resize(height=1920)
-            c = apply_style(c, beat['emotion'])
-            if idx == 0 and i == 0:
-                c = apply_jitter(c) if random.random() > 0.5 else apply_rgb_glitch(c)
-            z = random.choice([1.15, 0.9])
+            img = get_cf("image", f"{prompt}, cinematic, 8k, highly detailed")
+            if not img: continue
+            i_p = f"cache/i_{idx}_{i}.png"
+            open(i_p, "wb").write(img)
+            
+            c = ImageClip(i_p).set_duration(clip_dur).resize(height=1920)
+            if idx == 0 and i == 0: c = apply_glitch(c) # Pattern Interrupt
+            
+            # Ken Burns / Pattern Disrupt
+            z = random.choice([1.2, 0.8])
             c = c.fx(vfx.resize, lambda t: 1.0 + (z-1.0)*(t/clip_dur))
             scene_clips.append(c)
             
@@ -186,36 +155,38 @@ async def start_factory():
         subs = create_subs(beat['text'], audio.duration, beat.get('keywords', []), beat.get('is_cta'))
         final_clips.append(CompositeVideoClip([combined, subs]))
 
-    # 5. EXPORT
-    if not final_clips: return print("❌ No clips")
+    # 4. EXPORT & VALIDATE
+    if len(final_clips) < 3: return print("❌ Video too short, aborting upload.")
+    
     v_final = concatenate_videoclips(final_clips, method="compose")
     v_final = v_final.subclip(0, min(v_final.duration, 59.5))
     v_final.write_videofile("out.mp4", fps=24, codec="libx264", audio_codec="aac")
     
-    thumb = get_cf("thumbnail", final_topic)
-    if thumb: open("thumb.png", "wb").write(thumb)
+    # 5. UPLOAD
+    creds = get_creds()
+    youtube = build("youtube", "v3", credentials=creds)
+    yt_res = youtube.videos().insert(
+        part="snippet,status",
+        body={
+            "snippet": {"title": sanitize_title(script.get('title', final_topic)), "description": "#shorts #discovery", "categoryId": "27"},
+            "status": {"privacyStatus": "public"}
+        },
+        media_body=MediaFileUpload("out.mp4", chunksize=-1, resumable=True)
+    ).execute()
+    
+    print(f"🚀 SUCCESS: {yt_res['id']}")
 
-    # 6. UPLOAD & ANALYTICS FIX
-    try:
-        vid_id = upload_to_yt("out.mp4", "thumb.png", script)
-        print(f"🚀 SUCCESS: {vid_id}")
-        
-        log_entry = {"topic": final_topic, "category": final_cat, "style": hook['style'], "id": vid_id}
-        current_logs = []
-        if os.path.exists("analytics.json"):
-            with open("analytics.json", "r") as f:
-                try:
-                    content = json.load(f)
-                    current_logs = content if isinstance(content, list) else [content]
-                except: current_logs = []
-        
-        current_logs.append(log_entry)
-        with open("analytics.json", "w") as f:
-            json.dump(current_logs, f, indent=2)
-            
-    except Exception as e: print(f"Upload/Log Error: {e}")
+    # 6. LOGGING & CLEANUP
+    log = {"topic": final_topic, "style": hook['style'], "id": yt_res['id']}
+    curr = []
+    if os.path.exists("analytics.json"):
+        try:
+            raw_log = json.load(open("analytics.json"))
+            curr = raw_log if isinstance(raw_log, list) else [raw_log]
+        except: pass
+    curr.append(log)
+    json.dump(curr, open("analytics.json", "w"), indent=2)
 
-    # 7. CLEANUP
     v_final.close()
     for c in final_clips: c.close()
 
