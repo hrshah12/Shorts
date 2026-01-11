@@ -7,7 +7,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# --- CONFIG ---
+# --- ENVIRONMENT ---
 if not hasattr(PIL.Image, 'ANTIALIAS'):
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 os.environ["IMAGEIO_FFMPEG_EXE"] = "ffmpeg"
@@ -15,7 +15,7 @@ W, H = 1080, 1920
 CF_URL = os.getenv("CF_WORKER_URL")
 TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
 
-# --- VFX LAYERS ---
+# --- VFX PIPELINE ---
 
 def apply_callout_label(clip, text, coords):
     tx, ty = int(coords[0] * W), int(coords[1] * H)
@@ -54,18 +54,34 @@ def apply_vector_flow(clip, direction='horizontal'):
         return np.clip(frame * mask, 0, 255).astype('uint8')
     return clip.fl(flow_filter)
 
-# --- UTILS ---
+# --- RESILIENT PARSING ---
 
 def get_creds():
     raw = TOKEN_JSON_STR.strip().strip("'").strip('"')
     info = json.loads(base64.b64decode(raw)) if raw.startswith("eyJ") else json.loads(raw)
     return Credentials.from_authorized_user_info(info)
 
-def repair_json(raw_str):
-    clean = re.sub(r"```json|```", "", raw_str)
+def repair_and_load_json(raw_str):
+    """Cleans markdown, handles truncation, and closes JSON tags manually."""
+    clean = re.sub(r"```json|```", "", raw_str).strip()
     start = clean.find('{')
-    end = clean.rfind('}')
-    return clean[start:end+1] if start != -1 and end != -1 else None
+    if start == -1: return None
+    
+    # Try direct parse
+    try:
+        return json.loads(clean[start:])
+    except json.JSONDecodeError:
+        # Truncation Recovery: Close the arrays and objects manually
+        # This is a 'hail mary' for cut-off responses
+        recovered = clean[start:]
+        if not recovered.endswith('}'):
+            if 'scenes' in recovered and not recovered.endswith(']'):
+                recovered += ']}' if '}' not in recovered[-5:] else ']'
+            if not recovered.endswith('}'): recovered += '}'
+        try:
+            return json.loads(recovered)
+        except:
+            return None
 
 def get_cf(mode, prompt):
     os.makedirs("cache", exist_ok=True)
@@ -94,9 +110,7 @@ def get_cf(mode, prompt):
                         except: pass
             with open(cache_path, 'w') as f: f.write(full_text)
             return full_text
-        except Exception as e:
-            print(f"❌ Worker Timeout: {e}")
-            return None
+        except: return None
 
     r = requests.get(url, timeout=180)
     if r.status_code == 200:
@@ -104,41 +118,26 @@ def get_cf(mode, prompt):
         return r.content
     return None
 
-def create_subs(text, duration, highlights, is_hook=False):
-    words = str(text).split()
-    w_dur = duration / len(words)
-    clips = []
-    for i, word in enumerate(words):
-        is_key = any(h.lower() in word.lower() for h in (highlights or []))
-        f_size = 150 if (is_hook and is_key) else 125 if is_hook else 110
-        f_color = '#FFFF00' if is_hook else '#00FF00' if is_key else 'white'
-        txt = TextClip(word.upper(), fontsize=f_size, color=f_color, font='DejaVu-Sans-Bold',
-                        stroke_width=3, stroke_color='black', method='caption', size=(W*0.8, None))
-        txt = txt.set_start(i*w_dur).set_duration(w_dur).set_position(('center', H*0.75))
-        clips.append(txt.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
-    return CompositeVideoClip(clips, size=(W,H))
-
-# --- MAIN ---
+# --- PRODUCTION ---
 
 async def start_factory():
-    topic = random.choice(["How a Railgun fires", "Jet Engine Ignition", "Nuclear Fusion Core"])
-    print(f"🎬 PRODUCTION: {topic}")
+    topic = random.choice(["Railgun Physics", "Jet Engine Ignition", "Nuclear Fusion Core"])
+    print(f"🎬 PRODUCTION STARTED: {topic}")
     
     raw_res = get_cf("text", topic)
-    if not raw_res: return
-
-    try:
-        json_str = repair_json(raw_res)
-        data = json.loads(json_str)
-    except Exception as e:
-        print(f"❌ JSON Error: {e}")
+    data = repair_and_load_json(raw_res) if raw_res else None
+    
+    if not data:
+        print(f"❌ JSON Critical Failure. Raw: {raw_res[:100]}")
         return
 
     final_clips = []
-    for idx, s in enumerate(data['scenes']):
+    # Mapping lean keys back to engine variables
+    scenes = data.get('scenes', [])
+    for idx, s in enumerate(scenes):
         is_hook = (idx == 0)
-        voice = get_cf("voice", s['narration'])
-        img = get_cf("image", f"Object {data.get('Anchor_ID', 'ID')}: {s['visual_desc']}")
+        voice = get_cf("voice", s['nar'])
+        img = get_cf("image", f"Object {data.get('id', 'ID')}: {s['vis']}")
         
         if not voice or not img: continue
         
@@ -150,15 +149,27 @@ async def start_factory():
         c = ImageClip(i_p).set_duration(audio.duration)
         
         # VFX
-        c = apply_stateful_zoom(c, idx, coords=s.get('focus_coords', [0.5, 0.5]))
-        c = apply_vector_flow(c, direction=s.get('flow_vec', 'horizontal'))
-        c = apply_callout_label(c, s.get('target_part', 'Detail'), s.get('focus_coords', [0.5, 0.5]))
+        c = apply_stateful_zoom(c, idx, coords=s.get('foc', [0.5, 0.5]))
+        c = apply_vector_flow(c, direction=s.get('flow', 'horizontal'))
+        c = apply_callout_label(c, s.get('part', 'CORE'), s.get('foc', [0.5, 0.5]))
         
         if is_hook:
             c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
-        subs = create_subs(s['narration'], audio.duration, s.get('keywords', []), is_hook)
-        final_clips.append(CompositeVideoClip([c, subs]).set_audio(audio))
+        # Create subtitles (using 'nar' as text)
+        words = str(s['nar']).split()
+        w_dur = audio.duration / len(words)
+        sub_clips = []
+        for i, word in enumerate(words):
+            is_key = any(h.lower() in word.lower() for h in s.get('keys', []))
+            f_size = 150 if (is_hook and is_key) else 125 if is_hook else 110
+            f_color = '#FFFF00' if (is_hook and is_key) else 'white'
+            txt = TextClip(word.upper(), fontsize=f_size, color=f_color, font='DejaVu-Sans-Bold',
+                            stroke_width=3, stroke_color='black', method='caption', size=(W*0.8, None))
+            txt = txt.set_start(i*w_dur).set_duration(w_dur).set_position(('center', H*0.75))
+            sub_clips.append(txt.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
+        
+        final_clips.append(CompositeVideoClip([c] + sub_clips, size=(W,H)).set_audio(audio))
 
     if not final_clips: return
     
@@ -170,7 +181,7 @@ async def start_factory():
         yt = build("youtube", "v3", credentials=get_creds())
         yt.videos().insert(
             part="snippet,status",
-            body={"snippet": {"title": data.get('viral_title', topic), "categoryId": "27"}, "status": {"privacyStatus": "public"}},
+            body={"snippet": {"title": data.get('title', topic), "categoryId": "27"}, "status": {"privacyStatus": "public"}},
             media_body=MediaFileUpload("out.mp4", chunksize=-1, resumable=True)
         ).execute()
         print("🚀 SUCCESS")
