@@ -1,6 +1,6 @@
-import os, json, requests, re, random, asyncio, base64
+import os, json, requests, re, random, asyncio, base64, time
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 from moviepy.editor import *
 from moviepy.video.fx.all import lum_contrast, resize, crop
 from google.oauth2.credentials import Credentials
@@ -57,29 +57,39 @@ def clean_json_extract(raw_data):
         return json.loads(match.group()) if match else None
     except: return None
 
-def get_cf(mode, prompt, scene_idx=None, traits=None):
+def get_cf(mode, prompt, scene_idx=None, traits=None, retries=3):
     url = f"{CF_URL}/?mode={mode}&prompt={requests.utils.quote(str(prompt))}"
     if scene_idx: url += f"&scene_idx={scene_idx}"
     if traits: url += f"&traits={requests.utils.quote(traits)}"
     
-    try:
-        r = requests.get(url, timeout=120)
-        if r.status_code != 200:
-            print(f"   ⚠️ Worker Error ({r.status_code}): {r.text[:100]}")
-            return None
-        return r.json() if mode == 'text' else r.content
-    except Exception as e:
-        print(f"   ⚠️ Request Failed: {e}")
-        return None
+    for attempt in range(retries):
+        try:
+            r = requests.get(url, timeout=120)
+            if r.status_code == 200:
+                if mode == 'image' and not r.content[:8] == b'\x89PNG\r\n\x1a\n':
+                    raise ValueError("Not a valid PNG")
+                return r.json() if mode == 'text' else r.content
+            
+            # If 429 (Rate Limit), wait longer
+            wait = (attempt + 1) * 15 
+            print(f"   ⚠️ Worker busy ({r.status_code}). Retrying in {wait}s...")
+            time.sleep(wait)
+        except Exception as e:
+            print(f"   ⚠️ Attempt {attempt+1} failed: {e}")
+            time.sleep(5)
+    return None
 
-def is_valid_png(data):
-    """Checks if the first 8 bytes match the PNG signature."""
-    return data[:8] == b'\x89PNG\r\n\x1a\n'
+def create_fallback_image(text):
+    """Creates a dark technical placeholder if AI generation fails."""
+    img = Image.new('RGB', (W, H), color=(10, 20, 30))
+    d = ImageDraw.Draw(img)
+    d.text((W//2 - 100, H//2), f"LOADING: {text[:20]}...", fill=(0, 255, 255))
+    return np.array(img)
 
 # --- PRODUCTION ---
 
 async def start_factory():
-    topic = random.choice(["Fusion Reactor Core", "Quantum Processor", "Jet Engine Ignition"])
+    topic = random.choice(["Jet Engine Ignition", "Plasma Confinement", "SpaceX Raptor Engine"])
     print(f"🎬 PRODUCTION: {topic}")
 
     meta = clean_json_extract(get_cf("text", topic, scene_idx="meta"))
@@ -89,27 +99,27 @@ async def start_factory():
     final_clips = []
     
     for idx in range(1, 5):
-        print(f"   Building Scene {idx}/4...")
+        print(f"   Processing Scene {idx}/4...")
         s = clean_json_extract(get_cf("text", topic, scene_idx=idx, traits=traits))
         if not s: continue
         
+        # Staggered requests to avoid Cloudflare 429s
         voice_data = get_cf("voice", s.get('nar', ''))
+        time.sleep(2) 
         img_data = get_cf("image", f"Object {meta.get('id', 'OBJ')}, {traits}, {s.get('vis', '')}")
         
-        if not voice_data or not img_data:
-            print(f"   ⚠️ Skipping scene {idx}: Missing Assets")
-            continue
-
-        if not is_valid_png(img_data):
-            print(f"   ⚠️ Skipping scene {idx}: Invalid PNG data received. (AI likely throttled)")
-            continue
+        # Audio is critical, Image has fallback
+        if not voice_data: continue
         
-        v_path, i_path = f"v_{idx}.mp3", f"i_{idx}.png"
+        v_path = f"v_{idx}.mp3"
         with open(v_path, "wb") as f: f.write(voice_data)
-        with open(i_path, "wb") as f: f.write(img_data)
         
-        pil_img = Image.open(i_path).convert("RGB")
-        img_array = np.array(pil_img)
+        if img_data:
+            with open(f"i_{idx}.png", "wb") as f: f.write(img_data)
+            img_array = np.array(Image.open(f"i_{idx}.png").convert("RGB"))
+        else:
+            print(f"   ⚠️ Using Fallback for Scene {idx}")
+            img_array = create_fallback_image(s.get('vis', 'System Component'))
         
         audio = AudioFileClip(v_path)
         c = ImageClip(img_array).set_duration(audio.duration)
@@ -120,7 +130,7 @@ async def start_factory():
         if idx == 1:
             c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
-        # Words Rendering
+        # Dynamic Subtitles
         words = str(s.get('nar', '')).split()
         w_dur = audio.duration / len(words)
         word_clips = []
@@ -133,10 +143,9 @@ async def start_factory():
             word_clips.append(txt.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
         
         final_clips.append(CompositeVideoClip([c] + word_clips, size=(W,H)).set_audio(audio))
+        time.sleep(5) # Cooldown between scenes
 
-    if not final_clips: 
-        print("❌ No scenes generated. Shutting down.")
-        return
+    if not final_clips: return
     
     v_final = concatenate_videoclips(final_clips, method="compose")
     v_final.write_videofile("out.mp4", fps=24, codec="libx264", audio_codec="aac")
