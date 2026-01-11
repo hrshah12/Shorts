@@ -1,28 +1,44 @@
-name: Viral Shorts Factory
+name: Viral Factory Automation
+
 on:
   schedule:
-    - cron: '0 */12 * * *'
+    - cron: '0 14 * * *' # Runs daily at 2 PM UTC
   workflow_dispatch:
+
 jobs:
-  produce:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
       - name: Setup Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Install System Deps
+          cache: 'pip'
+
+      - name: Install System Deps & Patch ImageMagick
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg imagemagick
-          sudo sed -i 's/rights="none" pattern="PDF"/rights="read|write" pattern="PDF"/' /etc/ImageMagick-6/policy.xml
-      - name: Install Python Deps
+          # Rewrite ImageMagick security policy to allow Text Rendering
+          sudo sed -i 's/rights="none" pattern="@\*"/rights="read|write" pattern="@*"/g' /etc/ImageMagick-6/policy.xml
+          sudo sed -i 's/rights="none" pattern="LABEL"/rights="read|write" pattern="LABEL"/g' /etc/ImageMagick-6/policy.xml
+
+      - name: Install Python Requirements
         run: pip install -r requirements.txt
-      - name: Create Cache Dir
-        run: mkdir -p cache
+
       - name: Run Factory
         env:
           CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
         run: python main.py
+
+      - name: Commit Analytics
+        run: |
+          git config --global user.name "Factory-Bot"
+          git config --global user.email "bot@factory.com"
+          git add analytics.json
+          git commit -m "Update analytics [skip ci]" || echo "No changes to commit"
+          git push
