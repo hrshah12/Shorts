@@ -15,10 +15,9 @@ W, H = 1080, 1920
 CF_URL = os.getenv("CF_WORKER_URL")
 TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
 
-# --- ELITE VFX ENGINE ---
+# --- VFX ENGINE ---
 
 def apply_callout_label(clip, text, coords):
-    """Draws a pulsing ring and label at focus coordinates."""
     tx, ty = int(coords[0] * W), int(coords[1] * H)
     def ring_filter(gf, t):
         frame = gf(t).astype(float)
@@ -26,7 +25,7 @@ def apply_callout_label(clip, text, coords):
         dist = np.sqrt((X - tx)**2 + (Y - ty)**2)
         pulse = 35 + 10 * np.sin(6 * t)
         ring = (dist > pulse - 3) & (dist < pulse + 3)
-        frame[ring] = [0, 255, 255] # Cyan callout
+        frame[ring] = [0, 255, 255]
         return np.clip(frame, 0, 255).astype('uint8')
     
     label = TextClip(text.upper(), fontsize=45, color='cyan', font='DejaVu-Sans-Bold', bg_color='black')
@@ -34,8 +33,7 @@ def apply_callout_label(clip, text, coords):
     return CompositeVideoClip([clip.fl(ring_filter), label])
 
 def apply_stateful_zoom(clip, scene_idx, coords):
-    """Progressively increases zoom depth across the scene chain."""
-    base_scale = 1.0 + (scene_idx * 0.35) # Aggressive inward push
+    base_scale = 1.0 + (scene_idx * 0.35)
     tx, ty = int(coords[0] * W), int(coords[1] * H)
     cw, ch = int(W / base_scale), int(H / base_scale)
     x1 = max(0, min(W - cw, tx - cw // 2))
@@ -44,7 +42,6 @@ def apply_stateful_zoom(clip, scene_idx, coords):
     return focused.fx(resize, lambda t: 1.0 + 0.12 * (t / clip.duration))
 
 def apply_vector_flow(clip, direction='horizontal'):
-    """Simulates directional energy flow using numpy luminosity masks."""
     def flow_filter(gf, t):
         frame = gf(t).astype(float)
         mask = np.ones((H, W, 3))
@@ -57,7 +54,7 @@ def apply_vector_flow(clip, direction='horizontal'):
         return np.clip(frame * mask, 0, 255).astype('uint8')
     return clip.fl(flow_filter)
 
-# --- UTILITIES & CONNECTORS ---
+# --- UTILITIES ---
 
 def get_creds():
     raw = TOKEN_JSON_STR.strip().strip("'").strip('"')
@@ -65,7 +62,6 @@ def get_creds():
     return Credentials.from_authorized_user_info(info)
 
 def clean_json_recovery(raw_str):
-    """Aggressively finds and cleans JSON in the AI stream."""
     clean = re.sub(r"```json|```", "", raw_str)
     match = re.search(r"\{.*\}", clean, re.DOTALL)
     return match.group(0) if match else None
@@ -98,7 +94,7 @@ def get_cf(mode, prompt):
             with open(cache_path, 'w') as f: f.write(full_text)
             return full_text
         except Exception as e:
-            print(f"❌ Worker Timeout/Streaming Error: {e}")
+            print(f"❌ Worker Streaming Error: {e}")
             return None
 
     r = requests.get(url, timeout=180)
@@ -121,10 +117,10 @@ def create_subs(text, duration, highlights, is_hook=False):
         clips.append(txt.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
     return CompositeVideoClip(clips, size=(W,H))
 
-# --- PRODUCTION PIPELINE ---
+# --- MAIN PIPELINE ---
 
 async def start_factory():
-    topic = random.choice(["How a Jet Engine works", "The Physics of a Railgun", "Nuclear Fusion Explained"])
+    topic = random.choice(["How a Jet Engine works", "Physics of a Railgun", "Nuclear Fusion"])
     print(f"🎬 PRODUCTION STARTED: {topic}")
     
     raw_res = get_cf("text", topic)
@@ -134,16 +130,14 @@ async def start_factory():
         json_str = clean_json_recovery(raw_res)
         data = json.loads(json_str)
     except Exception as e:
-        print(f"❌ Parsing Error: {e}\nRaw: {raw_res[:200]}")
+        print(f"❌ Parsing Error: {e}")
         return
 
     final_clips = []
-    anchor_id = data.get('Anchor_ID', 'OBJ-X')
-    
     for idx, s in enumerate(data['scenes']):
         is_hook = (idx == 0)
         voice = get_cf("voice", s['narration'])
-        img = get_cf("image", f"Object {anchor_id}: {s['visual_desc']}")
+        img = get_cf("image", f"Object {data.get('Anchor_ID', 'OBJ')}: {s['visual_desc']}")
         
         if not voice or not img: continue
         
@@ -154,28 +148,24 @@ async def start_factory():
         audio = AudioFileClip(v_p)
         c = ImageClip(i_p).set_duration(audio.duration)
         
-        # ELITE VFX STACK
+        # FIXED VFX STACK
         c = apply_stateful_zoom(c, idx, coords=s.get('focus_coords', [0.5, 0.5]))
         c = apply_vector_flow(c, direction=s.get('flow_vec', 'horizontal'))
         c = apply_callout_label(c, s.get('target_part', 'CORE'), s.get('focus_coords', [0.5, 0.5]))
         
-        if is_hook: # Pattern Interrupt Hook
-            c = c.fl(lambda gf, t: lum_contrast(gf(t), lum=0, contrast(0.6 if t < 0.4 else 0)))
+        if is_hook:
+            # FIX: Properly ordered positional and keyword arguments
+            c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
         subs = create_subs(s['narration'], audio.duration, s.get('keywords', []), is_hook)
-        
-        scene_audio = [audio]
-        if os.path.exists("assets/whoosh.mp3"):
-            scene_audio.append(AudioFileClip("assets/whoosh.mp3").volumex(0.2))
-            
-        final_clips.append(CompositeVideoClip([c, subs]).set_audio(CompositeAudioClip(scene_audio)))
+        final_clips.append(CompositeVideoClip([c, subs]).set_audio(audio))
 
     if not final_clips: return
     
     v_final = concatenate_videoclips(final_clips, method="compose")
     v_final.write_videofile("out.mp4", fps=24, codec="libx264")
 
-    # YouTube Upload Logic
+    # Upload
     try:
         yt = build("youtube", "v3", credentials=get_creds())
         yt.videos().insert(
@@ -183,7 +173,7 @@ async def start_factory():
             body={"snippet": {"title": data.get('viral_title', topic), "categoryId": "27"}, "status": {"privacyStatus": "public"}},
             media_body=MediaFileUpload("out.mp4", chunksize=-1, resumable=True)
         ).execute()
-        print("🚀 SUCCESS: VIDEO UPLOADED")
+        print("🚀 SUCCESS")
     except Exception as e: print(f"❌ Upload Error: {e}")
 
 if __name__ == "__main__":
