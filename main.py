@@ -1,6 +1,11 @@
 import os, json, requests, re, random, asyncio, base64, time
 import numpy as np
 from PIL import Image, ImageDraw
+
+# --- CRITICAL FIX: PILLOW 10+ COMPATIBILITY ---
+if not hasattr(Image, 'ANTIALIAS'):
+    Image.ANTIALIAS = Image.LANCZOS
+
 from moviepy.editor import *
 from moviepy.video.fx.all import lum_contrast, resize, crop
 from google.oauth2.credentials import Credentials
@@ -66,36 +71,35 @@ def get_cf(mode, prompt, scene_idx=None, traits=None, retries=3):
         try:
             r = requests.get(url, timeout=120)
             if r.status_code == 200:
+                # Validate PNG header if fetching image
                 if mode == 'image' and not r.content[:8] == b'\x89PNG\r\n\x1a\n':
-                    raise ValueError("Not a valid PNG")
+                    raise ValueError("Invalid Image Header")
                 return r.json() if mode == 'text' else r.content
             
-            # If 429 (Rate Limit), wait longer
-            wait = (attempt + 1) * 15 
-            print(f"   ⚠️ Worker busy ({r.status_code}). Retrying in {wait}s...")
-            time.sleep(wait)
+            wait_time = (attempt + 1) * 15
+            print(f"   ⚠️ Worker Busy ({r.status_code}). Retrying in {wait_time}s...")
+            time.sleep(wait_time)
         except Exception as e:
-            print(f"   ⚠️ Attempt {attempt+1} failed: {e}")
+            print(f"   ⚠️ {mode.upper()} Request Error: {e}")
             time.sleep(5)
     return None
 
-def create_fallback_image(text):
-    """Creates a dark technical placeholder if AI generation fails."""
-    img = Image.new('RGB', (W, H), color=(10, 20, 30))
+def create_placeholder(text):
+    img = Image.new('RGB', (W, H), color=(10, 15, 25))
     d = ImageDraw.Draw(img)
-    d.text((W//2 - 100, H//2), f"LOADING: {text[:20]}...", fill=(0, 255, 255))
+    d.text((W//2 - 100, H//2), f"GENERATING: {text[:20]}...", fill=(0, 255, 255))
     return np.array(img)
 
 # --- PRODUCTION ---
 
 async def start_factory():
-    topic = random.choice(["Jet Engine Ignition", "Plasma Confinement", "SpaceX Raptor Engine"])
+    topic = random.choice(["SpaceX Raptor Engine", "Fusion Ignition", "Quantum Bit Logic"])
     print(f"🎬 PRODUCTION: {topic}")
 
     meta = clean_json_extract(get_cf("text", topic, scene_idx="meta"))
     if not meta: return print("❌ Meta Failure")
     
-    traits = meta.get('anchor_traits', 'technical components')
+    traits = meta.get('anchor_traits', 'industrial engineering detail')
     final_clips = []
     
     for idx in range(1, 5):
@@ -103,12 +107,10 @@ async def start_factory():
         s = clean_json_extract(get_cf("text", topic, scene_idx=idx, traits=traits))
         if not s: continue
         
-        # Staggered requests to avoid Cloudflare 429s
         voice_data = get_cf("voice", s.get('nar', ''))
-        time.sleep(2) 
-        img_data = get_cf("image", f"Object {meta.get('id', 'OBJ')}, {traits}, {s.get('vis', '')}")
+        time.sleep(2)
+        img_data = get_cf("image", f"Object {meta.get('id', 'ID')}, {traits}, {s.get('vis', '')}")
         
-        # Audio is critical, Image has fallback
         if not voice_data: continue
         
         v_path = f"v_{idx}.mp3"
@@ -118,39 +120,39 @@ async def start_factory():
             with open(f"i_{idx}.png", "wb") as f: f.write(img_data)
             img_array = np.array(Image.open(f"i_{idx}.png").convert("RGB"))
         else:
-            print(f"   ⚠️ Using Fallback for Scene {idx}")
-            img_array = create_fallback_image(s.get('vis', 'System Component'))
+            img_array = create_placeholder(s.get('vis', 'Component'))
         
         audio = AudioFileClip(v_path)
         c = ImageClip(img_array).set_duration(audio.duration)
         
+        # Apply VFX
         c = apply_stateful_zoom(c, idx-1, coords=s.get('foc', [0.5, 0.5]))
         c = apply_callout_label(c, s.get('part', 'DETAIL'), s.get('foc', [0.5, 0.5]))
         
         if idx == 1:
             c = c.fl(lambda gf, t: lum_contrast(gf(t), 0, 0.6 if t < 0.4 else 0))
 
-        # Dynamic Subtitles
+        # Text Overlay
         words = str(s.get('nar', '')).split()
         w_dur = audio.duration / len(words)
-        word_clips = []
+        txt_clips = []
         for i, word in enumerate(words):
             is_key = any(k.lower() in word.lower() for k in s.get('keys', []))
-            txt = TextClip(word.upper(), fontsize=130 if is_key else 110, 
-                           color='yellow' if is_key else 'white', font='DejaVu-Sans-Bold',
-                           method='caption', size=(W*0.8, None))
-            txt = txt.set_start(i*w_dur).set_duration(w_dur).set_position(('center', H*0.75))
-            word_clips.append(txt.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
+            t_clip = TextClip(word.upper(), fontsize=130 if is_key else 110,
+                              color='yellow' if is_key else 'white', font='DejaVu-Sans-Bold',
+                              method='caption', size=(W*0.8, None))
+            t_clip = t_clip.set_start(i*w_dur).set_duration(w_dur).set_position(('center', H*0.75))
+            txt_clips.append(t_clip.fx(resize, lambda t: 1.0 + 0.1*(t/w_dur)))
         
-        final_clips.append(CompositeVideoClip([c] + word_clips, size=(W,H)).set_audio(audio))
-        time.sleep(5) # Cooldown between scenes
+        final_clips.append(CompositeVideoClip([c] + txt_clips, size=(W,H)).set_audio(audio))
+        time.sleep(5)
 
     if not final_clips: return
     
     v_final = concatenate_videoclips(final_clips, method="compose")
     v_final.write_videofile("out.mp4", fps=24, codec="libx264", audio_codec="aac")
 
-    # Upload
+    # YouTube Upload
     try:
         yt = build("youtube", "v3", credentials=get_creds())
         yt.videos().insert(
