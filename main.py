@@ -28,7 +28,14 @@ TOPIC_POOL = {
 
 # --- HELPERS ---
 def get_creds():
-    return Credentials.from_authorized_user_info(json.loads(TOKEN_JSON_STR))
+    if not TOKEN_JSON_STR:
+        raise ValueError("TOKEN_JSON environment variable is empty")
+    try:
+        info = json.loads(TOKEN_JSON_STR)
+        return Credentials.from_authorized_user_info(info)
+    except json.JSONDecodeError as e:
+        print(f"Failed to decode TOKEN_JSON: {e}")
+        raise
 
 def sanitize_title(t):
     t = re.sub(r'[^\w\s]', '', str(t))
@@ -76,7 +83,7 @@ def get_weighted_topic(topic_pool):
         cat = random.choice(list(topic_pool.keys()))
         return cat, random.choice(topic_pool[cat])
 
-# --- FX & RENDERING ---
+# --- RENDERING ---
 def apply_rgb_glitch(clip):
     def glitch(get_frame, t):
         frame = get_frame(t).copy()
@@ -119,22 +126,31 @@ def create_subs(text, duration, highlights, b_idx, is_cta=False):
     return CompositeVideoClip(clips, size=(W,H))
 
 def upload_to_yt(video_p, thumb_p, script):
-    youtube = build("youtube", "v3", credentials=get_creds())
-    insert_req = youtube.videos().insert(
-        part="snippet,status",
-        body={
-            "snippet": {
-                "title": sanitize_title(script.get('title', 'Amazing Fact')),
-                "description": script.get('description', ''),
-                "tags": script.get('tags', '').split(","),
-                "categoryId": "27"
+    try:
+        creds = get_creds()
+        youtube = build("youtube", "v3", credentials=creds)
+        
+        insert_req = youtube.videos().insert(
+            part="snippet,status",
+            body={
+                "snippet": {
+                    "title": sanitize_title(script.get('title', 'Daily Discovery')),
+                    "description": script.get('description', ''),
+                    "tags": script.get('tags', '').split(",") if isinstance(script.get('tags'), str) else [],
+                    "categoryId": "27"
+                },
+                "status": {"privacyStatus": "public"}
             },
-            "status": {"privacyStatus": "public"}
-        },
-        media_body=MediaFileUpload(video_p, chunksize=-1, resumable=True)
-    ).execute()
-    youtube.thumbnails().set(videoId=insert_req['id'], media_body=MediaFileUpload(thumb_p)).execute()
-    return insert_req['id']
+            media_body=MediaFileUpload(video_p, chunksize=-1, resumable=True)
+        ).execute()
+        
+        if os.path.exists(thumb_p):
+            youtube.thumbnails().set(videoId=insert_req['id'], media_body=MediaFileUpload(thumb_p)).execute()
+        
+        return insert_req['id']
+    except Exception as e:
+        print(f"YouTube Upload Logic Error: {e}")
+        raise
 
 async def start_factory():
     script, final_topic, final_category = None, None, None
@@ -152,7 +168,8 @@ async def start_factory():
                     final_category = cat
                     break
             except: continue
-    if not script: return print("❌ No script.")
+    
+    if not script: return print("❌ No script generated.")
 
     pref = "aggressive"
     try:
@@ -167,9 +184,7 @@ async def start_factory():
     
     final_clips = []
     scenes = script.get('scenes', script.get('script', []))
-    
-    # Building Beats safely
-    beats = [{"text": hook.get('text', ''), "visuals":[hook.get('text', '')], "emotion":"shock", "sfx":"boom"}]
+    beats = [{"text": hook.get('text', ''), "visuals":[hook.get('text', '')], "emotion":"shock"}]
     for s in scenes:
         beats.append({
             "text": s.get('text', s.get('dialogue', '')),
@@ -177,8 +192,7 @@ async def start_factory():
             "emotion": s.get('emotion', 'awe'),
             "keywords": s.get('keywords', [])
         })
-    
-    beats.append({"text": script.get('loop_cta', 'Follow for more!'), "visuals":[final_topic], "emotion":"mystery", "is_cta":True, "sfx":"glitch"})
+    beats.append({"text": script.get('loop_cta', 'Subscribe for more!'), "visuals":[final_topic], "emotion":"mystery", "is_cta":True})
 
     for idx, beat in enumerate(beats):
         if not beat['text']: continue
@@ -189,9 +203,8 @@ async def start_factory():
         with open(v_path, "wb") as f: f.write(voice)
         audio = AudioFileClip(v_path)
         
-        num_v = max(2, int(audio.duration/2)+1)
-        v_list = (beat.get("visuals",[final_topic])*5)[:num_v]
-        clip_dur = audio.duration/num_v
+        v_list = (beat.get("visuals",[final_topic])*5)[:max(2, int(audio.duration/2)+1)]
+        clip_dur = audio.duration/len(v_list)
         scene_list = []
         
         for i, p in enumerate(v_list):
@@ -212,19 +225,19 @@ async def start_factory():
         subs = create_subs(beat['text'], audio.duration, beat.get("keywords",[]), idx, beat.get("is_cta",False))
         final_clips.append(CompositeVideoClip([bv, subs]))
 
-    if not final_clips: return print("❌ No clips to assemble.")
+    if not final_clips: return print("❌ No video clips created.")
     
     v = concatenate_videoclips(final_clips, method="compose")
     v = v.subclip(0, min(v.duration, 59.5))
     v.write_videofile("out.mp4", fps=24, codec="libx264", audio_codec="aac")
     
-    thumb_prompt = script.get('thumb_prompt', final_topic)
-    thumb_data = get_cf("thumbnail", thumb_prompt)
+    thumb_data = get_cf("thumbnail", script.get('thumb_prompt', final_topic))
     if thumb_data:
         with open("thumb.png","wb") as f: f.write(thumb_data)
         
     try:
         vid_id = upload_to_yt("out.mp4", "thumb.png", script)
+        print(f"🚀 Success! Video ID: {vid_id}")
         log = {"topic": final_topic, "category": final_category, "style": hook.get('style'), "id": vid_id}
         logs = []
         if os.path.exists("analytics.json"):
@@ -233,7 +246,8 @@ async def start_factory():
                 except: pass
         logs.append(log)
         with open("analytics.json","w") as f: json.dump(logs, f, indent=2)
-    except Exception as e: print("Upload failed:", e)
+    except Exception as e:
+        print(f"Upload phase failed: {e}")
     
     v.close()
     for c in final_clips: c.close()
