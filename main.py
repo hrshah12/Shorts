@@ -15,7 +15,7 @@ W, H = 1080, 1920
 CF_URL = os.getenv("CF_WORKER_URL")
 TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
 
-# --- VFX ENGINE ---
+# --- VFX HELPERS ---
 
 def apply_callout_label(clip, text, coords):
     tx, ty = int(coords[0] * W), int(coords[1] * H)
@@ -25,7 +25,7 @@ def apply_callout_label(clip, text, coords):
         dist = np.sqrt((X - tx)**2 + (Y - ty)**2)
         pulse = 35 + 8 * np.sin(6 * t)
         ring = (dist > pulse - 3) & (dist < pulse + 3)
-        frame[ring] = [0, 255, 255] # Cyan
+        frame[ring] = [0, 255, 255]
         return np.clip(frame, 0, 255).astype('uint8')
     
     label = TextClip(text.upper(), fontsize=45, color='cyan', font='DejaVu-Sans-Bold', bg_color='black')
@@ -33,6 +33,7 @@ def apply_callout_label(clip, text, coords):
     return CompositeVideoClip([clip.fl(ring_filter), label])
 
 def apply_stateful_zoom(clip, scene_idx, coords):
+    # Scene 1: 1.0x, Scene 2: 1.3x, Scene 3: 1.6x, Scene 4: 1.9x
     base_scale = 1.0 + (scene_idx * 0.3)
     tx, ty = int(coords[0] * W), int(coords[1] * H)
     cw, ch = int(W / base_scale), int(H / base_scale)
@@ -54,12 +55,20 @@ def apply_vector_flow(clip, direction='horizontal'):
         return np.clip(frame * mask, 0, 255).astype('uint8')
     return clip.fl(flow_filter)
 
-# --- UTILITIES ---
+# --- CORE UTILITIES ---
 
 def get_creds():
     raw = TOKEN_JSON_STR.strip().strip("'").strip('"')
     info = json.loads(base64.b64decode(raw)) if raw.startswith("eyJ") else json.loads(raw)
     return Credentials.from_authorized_user_info(info)
+
+def clean_json_string(raw_str):
+    """Strips markdown and finds the first valid JSON block."""
+    # Remove markdown code blocks
+    clean = re.sub(r"```json|```", "", raw_str)
+    # Extract everything between first { and last }
+    match = re.search(r"\{.*\}", clean, re.DOTALL)
+    return match.group(0) if match else None
 
 def get_cf(mode, prompt):
     os.makedirs("cache", exist_ok=True)
@@ -68,8 +77,9 @@ def get_cf(mode, prompt):
     cache_path = f"cache/{mode}_{cache_key}.{ext}"
     
     if os.path.exists(cache_path):
-        if mode == 'text': return json.load(open(cache_path))
-        return open(cache_path, 'rb').read()
+        if mode == 'text': 
+            with open(cache_path, 'r') as f: return json.load(f)
+        with open(cache_path, 'rb') as f: return f.read()
 
     r = requests.get(f"{CF_URL}/?mode={mode}&prompt={requests.utils.quote(str(prompt))}", timeout=180)
     if r.status_code == 200:
@@ -98,17 +108,19 @@ def create_subs(text, duration, highlights, is_hook=False):
 
 async def start_factory():
     topic = random.choice(["How a Jet Engine works", "How a Tsunami forms", "Mechanics of the Sudarshana Chakra"])
-    res = get_cf("text", topic)
+    print(f"🎬 Starting Production: {topic}")
     
-    # HARDENED JSON PARSER
+    res = get_cf("text", topic)
+    if not res: return print("❌ CF Worker Timeout")
+
     try:
-        # res can be a dict (with 'response') or a direct string
-        content = res.get('response', '') if isinstance(res, dict) else str(res)
-        json_match = re.search(r"\{.*\}", content, re.DOTALL)
-        if not json_match: raise ValueError("No JSON found")
-        data = json.loads(json_match.group())
+        # Check if worker returned a nested 'response' field
+        raw_content = res.get('response', '') if isinstance(res, dict) else str(res)
+        json_str = clean_json_string(raw_content)
+        if not json_str: raise ValueError("JSON block not found in response")
+        data = json.loads(json_str)
     except Exception as e:
-        print(f"❌ Script Parsing Error: {e}")
+        print(f"❌ Script Parsing Error: {e}\nRaw Content: {res}")
         return
 
     final_clips = []
@@ -117,7 +129,10 @@ async def start_factory():
     for idx, s in enumerate(data['scenes']):
         is_hook = (idx == 0)
         voice = get_cf("voice", s['narration'])
-        img = get_cf("image", f"Object {anchor_id}: {s['visual_desc']}")
+        # Anchor Lock
+        img_prompt = f"Object {anchor_id}: {s['visual_desc']}"
+        img = get_cf("image", img_prompt)
+        
         if not voice or not img: continue
         
         v_p, i_p = f"cache/v_{idx}.mp3", f"cache/i_{idx}.png"
@@ -146,10 +161,6 @@ async def start_factory():
     if not final_clips: return
     
     v_final = concatenate_videoclips(final_clips, method="compose")
-    if os.path.exists("assets/music.mp3"):
-        bg = AudioFileClip("assets/music.mp3").volumex(0.08).fx(afx.audio_loop, duration=v_final.duration)
-        v_final = v_final.set_audio(CompositeAudioClip([v_final.audio, bg]))
-
     v_final.write_videofile("out.mp4", fps=24, codec="libx264")
 
     # Upload
