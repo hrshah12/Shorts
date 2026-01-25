@@ -116,7 +116,14 @@ def generate_image(prompt, filename):
         )
         images[0].save(location=filename, include_generation_parameters=False)
     except Exception as e:
-        print(f"Image generation error: {e}")
+        print(f"❌ IMAGE GENERATION ERROR: {e}")
+        if "billing" in str(e).lower():
+            print("🚨 ALERT: It seems billing is not enabled for this project or the spending limit was reached.")
+        elif "quota" in str(e).lower():
+            print("🚨 ALERT: Quota exceeded. You may need to request a quota increase for Imagen 3 in the Google Cloud Console.")
+        elif "permission" in str(e).lower():
+            print("🚨 ALERT: Permission denied. Check your service account roles or API key permissions.")
+
         img = Image.new('RGB', (W, H), color=(50, 50, 50))
         img.save(filename)
 
@@ -137,7 +144,9 @@ def generate_tts(text, filename):
         with open(filename, "wb") as out:
             out.write(response.audio_content)
     except Exception as e:
-        print(f"TTS Error: {e}")
+        print(f"❌ TTS ERROR: {e}")
+        if "billing" in str(e).lower():
+            print("🚨 ALERT: Billing issue detected for Text-to-Speech API.")
 
 def apply_ken_burns(clip, duration, zoom_ratio=1.1):
     return clip.resize(lambda t: 1 + (zoom_ratio - 1) * (t / duration)).set_position('center')
