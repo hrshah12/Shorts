@@ -1,98 +1,296 @@
-import os, json, requests, re, random, asyncio, time, glob, base64
+import os
+import json
+import base64
+import random
+import asyncio
+import glob
+import re
+import time
 import numpy as np
 from PIL import Image
 from moviepy.editor import *
-from moviepy.video.fx.all import crop, resize
+from moviepy.video.fx.all import resize, crop
+import google.generativeai as genai
+from google.cloud import texttospeech
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from series_manager import SeriesManager
+from analytics import Analytics
+from dotenv import load_dotenv
+
+# For Imagen 3 via Vertex AI
+try:
+    import vertexai
+    from vertexai.vision_models import ImageGenerationModel
+except ImportError:
+    vertexai = None
+    ImageGenerationModel = None
+
+load_dotenv()
 
 # --- CONFIG ---
 W, H = 1080, 1920
-CF_URL = os.getenv("CF_WORKER_URL")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
+PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "calcium-storm-387317")
+LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 
-def robust_json(data):
-    """The 'Tester' logic: Fixes broken AI strings."""
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
+else:
+    print("Warning: GEMINI_API_KEY not found.")
+
+if vertexai and PROJECT_ID:
     try:
-        content = data.get('response', str(data)) if isinstance(data, dict) else str(data)
-        match = re.search(r"\{.*\}", content, re.DOTALL)
-        if match: return json.loads(match.group())
-    except: pass
-    return None
+        vertexai.init(project=PROJECT_ID, location=LOCATION)
+        imagen_model = ImageGenerationModel.from_pretrained("imagen-3.0-generate-001")
+    except Exception as e:
+        print(f"Warning: Vertex AI initialization failed: {e}")
+        imagen_model = None
+else:
+    imagen_model = None
 
-def get_cf(mode, prompt, scene_idx=None, traits=None):
-    url = f"{CF_URL}/?mode={mode}&prompt={requests.utils.quote(str(prompt))}"
-    if traits: url += f"&traits={requests.utils.quote(traits)}"
-    if scene_idx: url += f"&scene_idx={scene_idx}"
-    for _ in range(3):
+# Initialize Clients
+try:
+    tts_client = texttospeech.TextToSpeechClient()
+except Exception as e:
+    print(f"Warning: TTS client initialization failed: {e}")
+    tts_client = None
+
+sm = SeriesManager()
+analytics = Analytics()
+
+def get_gemini_response(prompt, json_mode=True):
+    model = genai.GenerativeModel('gemini-1.5-pro')
+    response = model.generate_content(prompt, generation_config={"response_mime_type": "application/json"} if json_mode else None)
+    if json_mode:
         try:
-            r = requests.get(url, timeout=120)
-            if r.status_code == 200:
-                if mode == 'image' and r.content[:8] != b'\x89PNG\r\n\x1a\n': continue
-                return r.content if mode in ['image', 'voice'] else r.json()
-        except: time.sleep(5)
-    return None
+            return json.loads(response.text)
+        except:
+            match = re.search(r"\{.*\}", response.text, re.DOTALL)
+            if match:
+                return json.loads(match.group())
+    return response.text
 
-async def start_factory():
-    topic = random.choice(["Quantum Logic", "Fusion Energy", "Jet Propulsion"])
-    print(f"🎬 TESTING CASE: {topic}")
+async def generate_topic():
+    prompt = """
+    Generate a trending, cinematic educational topic for a 60-second YouTube Short.
+    The topic should be mind-blowing, scientific, or historical.
+    Return JSON format: {"topic": "string", "category": "string", "mood": "dark|mysterious|energetic|calm"}
+    """
+    res = get_gemini_response(prompt)
+    while sm.is_used(res['topic']):
+        res = get_gemini_response(prompt)
+    return res
 
-    # STAGE 1: TEST BLUEPRINT
-    meta = None
-    while not meta:
-        print("   🔍 Testing Blueprint...")
-        meta = robust_json(get_cf("text", topic, "meta"))
-        if not meta: time.sleep(10)
+async def generate_script(topic_info):
+    prompt = f"""
+    Create a 10-scene script for a 58-second YouTube Short about: {topic_info['topic']}.
+    Category: {topic_info['category']}. Mood: {topic_info['mood']}.
+    Each scene should be approx 5.8 seconds long.
+    For each scene, provide:
+    1. 'narration': A captivating narration sentence.
+    2. 'image_prompt': A detailed prompt for Imagen 3 to generate a cinematic, high-quality 9:16 image.
+    3. 'emphasis': Boolean, true if this scene should have a 'boom' sound effect.
 
-    traits = meta.get('traits', 'technical')
-    print(f"   ✅ Blueprint Passed: {meta['title']}")
+    Return a list of 10 scenes in JSON format: {"title": "...", "scenes": [{"narration": "...", "image_prompt": "...", "emphasis": bool}, ...]}
+    """
+    return get_gemini_response(prompt)
 
-    # STAGE 2: GATHER ASSETS
-    scenes = []
-    for i in range(1, 5):
-        print(f"   📥 Scene {i} verification...")
-        s = robust_json(get_cf("text", topic, i, traits))
-        if not s: continue
-        
-        img = get_cf("image", f"ID:{meta.get('id','01')}, {traits}, {s.get('vis','')}")
-        aud = get_cf("voice", s.get('nar',''))
-        
-        if img and aud:
-            with open(f"i_{i}.png", "wb") as f: f.write(img)
-            with open(f"v_{i}.mp3", "wb") as f: f.write(aud)
-            scenes.append(s)
+def generate_image(prompt, filename):
+    print(f"🎨 Generating image: {filename}")
+    if not imagen_model:
+        print("Fallback to placeholder image.")
+        img = Image.new('RGB', (W, H), color=(random.randint(20,50), random.randint(20,50), random.randint(20,50)))
+        img.save(filename)
+        return
 
-    # STAGE 3: RENDER (Only if all tests passed)
-    if len(scenes) < 2: return print("❌ Insufficient data for render.")
+    try:
+        images = imagen_model.generate_images(
+            prompt=prompt,
+            number_of_images=1,
+            aspect_ratio="9:16",
+            safety_filter_level="block_some",
+            person_generation="allow_adult"
+        )
+        images[0].save(location=filename, include_generation_parameters=False)
+    except Exception as e:
+        print(f"Image generation error: {e}")
+        img = Image.new('RGB', (W, H), color=(50, 50, 50))
+        img.save(filename)
 
-    clips = []
-    for i, s in enumerate(scenes, 1):
-        audio = AudioFileClip(f"v_{i}.mp3")
-        img_clip = ImageClip(np.array(Image.open(f"i_{i}.png").convert("RGB"))).set_duration(audio.duration)
-        img_clip = img_clip.fx(resize, height=H).fx(crop, x_center=W/2, y_center=H/2, width=W, height=H)
-        
-        txt = TextClip(s.get('nar','').upper(), fontsize=60, color='white', font='DejaVu-Sans-Bold', 
-                       method='caption', size=(W*0.8, None)).set_duration(audio.duration).set_position(('center', H*0.8))
-        clips.append(CompositeVideoClip([img_clip, txt]).set_audio(audio))
+def generate_tts(text, filename):
+    print(f"🎙️ Generating voice: {filename}")
+    if not tts_client:
+        return
 
-    concatenate_videoclips(clips).write_videofile("out.mp4", fps=24, codec="libx264")
+    try:
+        synthesis_input = texttospeech.SynthesisInput(text=text)
+        voice = texttospeech.VoiceSelectionParams(
+            language_code="en-US",
+            name="en-US-Neural2-J",
+            ssml_gender=texttospeech.SsmlVoiceGender.MALE
+        )
+        audio_config = texttospeech.AudioConfig(audio_encoding=texttospeech.AudioEncoding.MP3)
+        response = tts_client.synthesize_speech(input=synthesis_input, voice=voice, audio_config=audio_config)
+        with open(filename, "wb") as out:
+            out.write(response.audio_content)
+    except Exception as e:
+        print(f"TTS Error: {e}")
 
-    # STAGE 4: UPLOAD
+def apply_ken_burns(clip, duration, zoom_ratio=1.1):
+    return clip.resize(lambda t: 1 + (zoom_ratio - 1) * (t / duration)).set_position('center')
+
+async def create_video(script, topic_info):
+    episode = sm.get_episode()
+    title = script.get('title', topic_info['topic'])
+    print(f"🎬 Creating Episode {episode}: {title}")
+
+    scene_clips = []
+
+    music_map = {
+        "dark": "dark_drone.mp3",
+        "mysterious": "assests/mystery_bg.mp3",
+        "energetic": "glitch.mp3",
+        "calm": "background.mp3"
+    }
+    bg_music_file = music_map.get(topic_info['mood'], "background.mp3")
+    if not os.path.exists(bg_music_file):
+        bg_music_file = "background.mp3"
+
+    for i, scene in enumerate(script['scenes']):
+        img_file = f"scene_{i}.png"
+        aud_file = f"scene_{i}.mp3"
+
+        generate_image(scene['image_prompt'], img_file)
+        generate_tts(scene['narration'], aud_file)
+
+        if not os.path.exists(aud_file):
+            duration = 5.8
+            audio = None
+        else:
+            audio = AudioFileClip(aud_file)
+            duration = audio.duration
+
+        img_clip = ImageClip(img_file).set_duration(duration)
+        img_clip = img_clip.fx(resize, width=W)
+        if img_clip.h < H:
+            img_clip = img_clip.fx(resize, height=H)
+        img_clip = img_clip.fx(crop, x_center=img_clip.w/2, y_center=img_clip.h/2, width=W, height=H)
+
+        img_clip = apply_ken_burns(img_clip, duration)
+
+        txt = TextClip(
+            scene['narration'].upper(),
+            fontsize=65,
+            color='white',
+            font='DejaVu-Sans',
+            method='caption',
+            size=(W*0.8, None),
+            stroke_color='black',
+            stroke_width=2
+        ).set_duration(duration).set_position(('center', H*0.75))
+
+        video_scene = CompositeVideoClip([img_clip, txt])
+
+        scene_audio_elements = []
+        if audio:
+            scene_audio_elements.append(audio)
+
+        if scene.get('emphasis') and os.path.exists("assests/boom.mp3"):
+            boom = AudioFileClip("assests/boom.mp3").volumex(0.5)
+            scene_audio_elements.append(boom.set_start(0))
+
+        if i > 0 and os.path.exists("assests/whoosh.mp3"):
+            whoosh = AudioFileClip("assests/whoosh.mp3").volumex(0.3)
+            scene_audio_elements.append(whoosh.set_start(0))
+
+        if scene_audio_elements:
+            video_scene = video_scene.set_audio(CompositeAudioClip(scene_audio_elements))
+
+        scene_clips.append(video_scene)
+
+    final_video = concatenate_videoclips(scene_clips, method="compose")
+
+    if os.path.exists(bg_music_file):
+        bg_music = AudioFileClip(bg_music_file).volumex(0.12).loop(duration=final_video.duration)
+        if final_video.audio:
+            final_audio = CompositeAudioClip([final_video.audio, bg_music])
+        else:
+            final_audio = bg_music
+        final_video = final_video.set_audio(final_audio)
+
+    output_file = "final_short.mp4"
+    final_video.write_videofile(output_file, fps=24, codec="libx264", audio_codec="aac")
+    return output_file, title
+
+def upload_to_youtube(video_file, title, description):
+    print(f"🚀 Uploading to YouTube: {title}")
+    if not TOKEN_JSON_STR:
+        print("Error: TOKEN_JSON not found.")
+        return None
+
     try:
         raw_token = json.loads(base64.b64decode(TOKEN_JSON_STR.strip().strip("'").strip('"')))
         yt = build("youtube", "v3", credentials=Credentials.from_authorized_user_info(raw_token))
-        yt.videos().insert(
-            part="snippet,status",
-            body={"snippet": {"title": meta['title'], "categoryId": "27"}, "status": {"privacyStatus": "public"}},
-            media_body=MediaFileUpload("out.mp4", chunksize=-1, resumable=True)
-        ).execute()
-        print("🚀 SUCCESS")
-    except Exception as e: print(f"❌ UPLOAD ERROR: {e}")
 
-    # CLEANUP
-    for f in glob.glob("v_*.mp3") + glob.glob("i_*.png") + ["out.mp4"]:
-        if os.path.exists(f): os.remove(f)
+        body = {
+            "snippet": {
+                "title": title[:100],
+                "description": description,
+                "categoryId": "27",
+                "tags": ["shorts", "educational", "science", "history"]
+            },
+            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+        }
+
+        insert_request = yt.videos().insert(
+            part="snippet,status",
+            body=body,
+            media_body=MediaFileUpload(video_file, chunksize=-1, resumable=True)
+        )
+
+        response = insert_request.execute()
+        return response.get('id')
+    except Exception as e:
+        print(f"❌ UPLOAD ERROR: {e}")
+        return None
+
+async def main():
+    try:
+        print("🤖 Generating Topic...")
+        topic_info = await generate_topic()
+        print(f"🌟 Topic: {topic_info['topic']}")
+
+        print("📝 Generating Script...")
+        script = await generate_script(topic_info)
+
+        print("🎬 Rendering Video...")
+        video_file, title = await create_video(script, topic_info)
+
+        desc = f"{title}\n\n#shorts #educational #cinematic #{topic_info['category'].replace(' ', '')}"
+        video_id = upload_to_youtube(video_file, title, desc)
+
+        if video_id:
+            print(f"✅ Success! Video ID: {video_id}")
+            sm.mark_used(topic_info['topic'])
+            analytics.log_video(topic_info['topic'], topic_info['category'], "Success", video_id)
+        else:
+            print("❌ Upload failed.")
+            analytics.log_video(topic_info['topic'], topic_info['category'], "Failed - Upload Error")
+
+    except Exception as e:
+        print(f"💥 CRITICAL ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        # Cleanup
+        print("🧹 Cleaning up...")
+        for f in glob.glob("scene_*") + ["final_short.mp4"]:
+            if os.path.exists(f):
+                try: os.remove(f)
+                except: pass
 
 if __name__ == "__main__":
-    asyncio.run(start_factory())
+    asyncio.run(main())

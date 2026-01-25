@@ -4,3 +4,7 @@ google-api-python-client==2.111.0
 google-auth-oauthlib==1.2.0
 numpy==1.26.4
 Pillow==10.2.0
+google-generativeai
+google-cloud-texttospeech
+google-cloud-aiplatform
+python-dotenv
