@@ -31,7 +31,7 @@ load_dotenv()
 
 # --- CONFIG ---
 W, H = 1080, 1920
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_KEY")
 TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
 PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "calcium-storm-387317")
 LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
@@ -47,11 +47,17 @@ if GCP_SA_JSON:
         print("✅ Service Account configured from environment.")
     except Exception as e:
         print(f"Warning: Failed to write Service Account JSON: {e}")
+else:
+    print("📢 NOTE: GCP_SA_JSON secret not found. Google Cloud TTS and Imagen 3 (Vertex AI) require a Service Account to run in GitHub Actions.")
 
 if GEMINI_API_KEY:
-    genai.configure(api_key=GEMINI_API_KEY)
+    try:
+        genai.configure(api_key=GEMINI_API_KEY)
+        print("✅ Gemini API Key configured.")
+    except Exception as e:
+        print(f"❌ Gemini configuration failed: {e}")
 else:
-    print("Warning: GEMINI_API_KEY or GOOGLE_API_KEY not found.")
+    print("Warning: GEMINI_API_KEY, GOOGLE_API_KEY, or GEMINI_KEY not found.")
 
 if vertexai and PROJECT_ID:
     try:
