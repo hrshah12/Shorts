@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+token.pickle
+final_short.mp4
+scene_*.png
+scene_*.mp3
+i_*.png
+v_*.mp3
+out.mp4
