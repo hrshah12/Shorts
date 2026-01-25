@@ -31,15 +31,27 @@ load_dotenv()
 
 # --- CONFIG ---
 W, H = 1080, 1920
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
 PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "calcium-storm-387317")
 LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 
+# Handle Service Account for GitHub Actions / Serverless
+GCP_SA_JSON = os.getenv("GCP_SA_JSON")
+if GCP_SA_JSON:
+    try:
+        sa_path = os.path.join(os.getcwd(), "gcp_sa.json")
+        with open(sa_path, "w") as f:
+            f.write(GCP_SA_JSON)
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = sa_path
+        print("✅ Service Account configured from environment.")
+    except Exception as e:
+        print(f"Warning: Failed to write Service Account JSON: {e}")
+
 if GEMINI_API_KEY:
     genai.configure(api_key=GEMINI_API_KEY)
 else:
-    print("Warning: GEMINI_API_KEY not found.")
+    print("Warning: GEMINI_API_KEY or GOOGLE_API_KEY not found.")
 
 if vertexai and PROJECT_ID:
     try:

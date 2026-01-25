@@ -34,6 +34,7 @@ jobs:
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
           GOOGLE_CLOUD_LOCATION: ${{ secrets.GOOGLE_CLOUD_LOCATION }}
+          GCP_SA_JSON: ${{ secrets.GCP_SA_JSON }}
         run: python main.py
 
       - name: Save Progress & Analytics
