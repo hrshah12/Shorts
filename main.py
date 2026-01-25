@@ -31,38 +31,60 @@ load_dotenv()
 
 # --- CONFIG ---
 W, H = 1080, 1920
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-TOKEN_JSON_STR = os.getenv("TOKEN_JSON")
+# Look for any possible name the user might have used for the Gemini API Key
+GEMINI_API_KEY = os.getenv("GEMINI_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+TOKEN_JSON_STR = os.getenv("TOKEN_JSON") or os.getenv("YT_TOKEN_BASE64")
 PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "calcium-storm-387317")
 LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 
-if GEMINI_API_KEY:
-    genai.configure(api_key=GEMINI_API_KEY)
+# Handle Service Account for GitHub Actions / Serverless
+GCP_SA_JSON = os.getenv("GCP_SA_JSON")
+if GCP_SA_JSON:
+    try:
+        sa_path = os.path.join(os.getcwd(), "gcp_sa.json")
+        with open(sa_path, "w") as f:
+            f.write(GCP_SA_JSON)
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = sa_path
+        print("✅ Service Account configured.")
+    except Exception as e:
+        print(f"Warning: Failed to write Service Account JSON: {e}")
 else:
-    print("Warning: GEMINI_API_KEY not found.")
+    print("📢 NOTE: GCP_SA_JSON secret not found. Google Cloud TTS and Imagen 3 (Vertex AI) require a Service Account to run in GitHub Actions.")
 
+# Configure Gemini
+if GEMINI_API_KEY:
+    try:
+        genai.configure(api_key=GEMINI_API_KEY)
+        print("✅ Gemini API Key configured.")
+    except Exception as e:
+        print(f"❌ Gemini configuration failed: {e}")
+else:
+    print("❌ ERROR: No Gemini API Key found (check GEMINI_KEY or GEMINI_API_KEY secrets).")
+
+# Initialize Vertex AI for Imagen
+imagen_model = None
 if vertexai and PROJECT_ID:
     try:
         vertexai.init(project=PROJECT_ID, location=LOCATION)
         imagen_model = ImageGenerationModel.from_pretrained("imagen-3.0-generate-001")
+        print("✅ Vertex AI (Imagen) initialized.")
     except Exception as e:
-        print(f"Warning: Vertex AI initialization failed: {e}")
-        imagen_model = None
-else:
-    imagen_model = None
+        print(f"⚠️ Warning: Vertex AI initialization failed (likely missing Service Account or Billing): {e}")
 
-# Initialize Clients
+# Initialize TTS Client
+tts_client = None
 try:
     tts_client = texttospeech.TextToSpeechClient()
+    print("✅ Text-to-Speech client initialized.")
 except Exception as e:
-    print(f"Warning: TTS client initialization failed: {e}")
-    tts_client = None
+    print(f"⚠️ Warning: TTS client initialization failed (likely missing Service Account): {e}")
 
 sm = SeriesManager()
 analytics = Analytics()
 
 def get_gemini_response(prompt, json_mode=True):
     model = genai.GenerativeModel('gemini-1.5-pro')
+    # If no API key was configured, this will raise a clear error
     response = model.generate_content(prompt, generation_config={"response_mime_type": "application/json"} if json_mode else None)
     if json_mode:
         try:
@@ -101,8 +123,8 @@ async def generate_script(topic_info):
 def generate_image(prompt, filename):
     print(f"🎨 Generating image: {filename}")
     if not imagen_model:
-        print("Fallback to placeholder image.")
-        img = Image.new('RGB', (W, H), color=(random.randint(20,50), random.randint(20,50), random.randint(20,50)))
+        print("   -> Fallback: Creating placeholder image.")
+        img = Image.new('RGB', (W, H), color=(random.randint(10,40), random.randint(10,40), random.randint(10,40)))
         img.save(filename)
         return
 
@@ -116,13 +138,20 @@ def generate_image(prompt, filename):
         )
         images[0].save(location=filename, include_generation_parameters=False)
     except Exception as e:
-        print(f"Image generation error: {e}")
-        img = Image.new('RGB', (W, H), color=(50, 50, 50))
+        print(f"   ❌ IMAGE GENERATION ERROR: {e}")
+        # Detailed alerts for common issues
+        if "billing" in str(e).lower():
+            print("   🚨 ALERT: Billing issue detected for Imagen 3.")
+        elif "quota" in str(e).lower():
+            print("   🚨 ALERT: Quota exceeded for Imagen 3.")
+
+        img = Image.new('RGB', (W, H), color=(30, 30, 30))
         img.save(filename)
 
 def generate_tts(text, filename):
     print(f"🎙️ Generating voice: {filename}")
     if not tts_client:
+        print("   -> Fallback: TTS not available (skipping audio).")
         return
 
     try:
@@ -137,7 +166,7 @@ def generate_tts(text, filename):
         with open(filename, "wb") as out:
             out.write(response.audio_content)
     except Exception as e:
-        print(f"TTS Error: {e}")
+        print(f"   ❌ TTS ERROR: {e}")
 
 def apply_ken_burns(clip, duration, zoom_ratio=1.1):
     return clip.resize(lambda t: 1 + (zoom_ratio - 1) * (t / duration)).set_position('center')
@@ -228,7 +257,7 @@ async def create_video(script, topic_info):
 def upload_to_youtube(video_file, title, description):
     print(f"🚀 Uploading to YouTube: {title}")
     if not TOKEN_JSON_STR:
-        print("Error: TOKEN_JSON not found.")
+        print("❌ Error: TOKEN_JSON or YT_TOKEN_BASE64 secret not found.")
         return None
 
     try:
@@ -254,7 +283,7 @@ def upload_to_youtube(video_file, title, description):
         response = insert_request.execute()
         return response.get('id')
     except Exception as e:
-        print(f"❌ UPLOAD ERROR: {e}")
+        print(f"❌ YOUTUBE UPLOAD ERROR: {e}")
         return None
 
 async def main():
@@ -273,11 +302,11 @@ async def main():
         video_id = upload_to_youtube(video_file, title, desc)
 
         if video_id:
-            print(f"✅ Success! Video ID: {video_id}")
+            print(f"✅ SUCCESS! Video ID: {video_id}")
             sm.mark_used(topic_info['topic'])
             analytics.log_video(topic_info['topic'], topic_info['category'], "Success", video_id)
         else:
-            print("❌ Upload failed.")
+            print("❌ Video generation completed but upload failed.")
             analytics.log_video(topic_info['topic'], topic_info['category'], "Failed - Upload Error")
 
     except Exception as e:

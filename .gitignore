@@ -4,6 +4,7 @@ __pycache__/
 *.pyd
 .env
 token.pickle
+gcp_sa.json
 final_short.mp4
 scene_*.png
 scene_*.mp3
