@@ -30,15 +30,17 @@ jobs:
 
       - name: Run Factory
         env:
-          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_CLOUD_LOCATION: ${{ secrets.GOOGLE_CLOUD_LOCATION }}
         run: python main.py
 
-      - name: Save Analytics
+      - name: Save Progress & Analytics
         if: always()
         run: |
           git config --global user.name "GitHub Action"
           git config --global user.email "action@github.com"
-          git add analytics.json || true
-          git commit -m "update analytics [skip ci]" || echo "No changes"
+          git add analytics.json used_topics.json series_manager.json || true
+          git commit -m "update progress & analytics [skip ci]" || echo "No changes"
           git push || echo "Push failed"
